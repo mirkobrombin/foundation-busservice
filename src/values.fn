@@ -130,6 +130,45 @@ struct Values {
         self.add(name, "x", format.I64(value))
     }
 
+    // Adds a real number.
+    fn Real(&self, name String, value f64) void {
+        var shape = NewShape("d")
+        shape.Real(value)
+        self.add(name, "d", shape.leaves)
+    }
+
+    // Adds a value of any kind.
+    fn Shaped(&self, name String, shape Shape) void {
+        self.add(name, shape.Signature, shape.leaves)
+    }
+
+    // Returns the names of the values that another set lacks or holds
+    // differently, with a space between them.
+    fn Differing(self, other Values) String {
+        var names = ""
+        var position = 0
+        const count = self.Len()
+        while position < count {
+            const name = entryAt(self.names, position)
+            const there = entryIndex(other.names, name)
+            var same = there >= 0
+            if same {
+                const kind = entryAt(other.kinds, there)
+                const held = entryAt(other.held, there)
+                same = entryAt(self.kinds, position) == kind &&
+                    entryAt(self.held, position) == held
+            }
+            if !same && names != "" {
+                names += " "
+            }
+            if !same {
+                names += name
+            }
+            position += 1
+        }
+        names
+    }
+
     // Reports whether a value has this name.
     fn Has(self, name String) bool {
         entryIndex(self.names, name) >= 0
@@ -144,6 +183,17 @@ struct Values {
     fn encodeAt(self, &body dbus.Encoder, position i32) void {
         const kind = entryAt(self.kinds, position)
         const value = entryAt(self.held, position)
+        if !plainKind(kind) {
+            const shape = Shape {
+                Signature = text.Copy(kind)
+                leaves = text.Copy(value)
+            }
+            body.Variant(kind)
+            // A value that does not fit its signature goes out as far as
+            // it was written; the set was built by this program.
+            discard shape.Encode(&body)
+            return
+        }
         body.Variant(kind)
         if kind == "s" {
             body.String(value)
@@ -208,6 +258,13 @@ struct Values {
         }
         out
     }
+}
+
+// Reports whether a kind is one the set writes by itself.
+fn plainKind(kind String) bool {
+    const texts = kind == "s" || kind == "o" || kind == "as"
+    const numbers = kind == "u" || kind == "t" || kind == "i" || kind == "x"
+    texts || numbers || kind == "b"
 }
 
 // Writes a number of the given kind, read back from its digits.
@@ -368,4 +425,44 @@ fn ReadPropertyRequest(call dbus.Message) PropertyRequest {
             request
         }
     }
+}
+
+// The value a call to `Properties.Set` carries.
+struct Written {
+    // Holds the signature of the value.
+    Kind String
+    // Holds the value as text when it is a text, a flag (`true` or
+    // `false`) or a whole number.
+    Text String
+    // Tells that the value was read.
+    Valid bool
+}
+
+// Reads the value of a call to `Properties.Set`.
+fn ReadWritten(call dbus.Message) Written {
+    var written = Written { Kind = "" Text = "" Valid = false }
+    if call.Signature != "ssv" return written
+    const arguments = call.Arguments()
+    match arguments {
+        None: written
+        Some(decoder): {
+            var reader = decoder
+            reader.Skip("ss")
+            written.Kind = reader.Signature()
+            written.Text = writtenText(&reader, written.Kind)
+            written.Valid = !reader.Failed()
+            written
+        }
+    }
+}
+
+fn writtenText(&reader dbus.Decoder, kind String) String {
+    if kind == "s" || kind == "o" return reader.String()
+    if kind == "b" return format.Bool(reader.Bool())
+    if kind == "u" return format.U32(reader.Uint32())
+    if kind == "i" return format.I32(reader.Int32())
+    if kind == "t" return format.U64(reader.Uint64())
+    if kind == "x" return format.I64(reader.Int64())
+    reader.Skip(kind)
+    ""
 }

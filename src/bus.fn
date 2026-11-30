@@ -20,6 +20,19 @@ enum Error {
     Invalid
 }
 
+// Why `Bus.Idle` came back.
+struct Wake {
+    // Holds the token of a descriptor given to `Bus.Watch` that is ready,
+    // or 0.
+    Token u64
+    // Tells that a message waits to be taken with `Bus.Next`.
+    Arrived bool
+    // Tells that the time ran out with nothing to report.
+    TimedOut bool
+    // Tells that the service was asked to end or the bus went away.
+    Ended bool
+}
+
 // A connection to a message bus that is used from one thread: every call
 // waits for its answer, and the messages that arrive meanwhile are kept
 // for `Next`.
@@ -143,6 +156,59 @@ struct Bus {
             return .Some(arrived)
         }
         .None
+    }
+
+    // Has another descriptor wake `Idle` when it has something to read.
+    // `token` comes back in the `Wake`; it must be 16 or more, the ones
+    // below belong to the bus.
+    fn Watch(&self, descriptor i32, token u64) bool {
+        if token < 16 return false
+        const watched = self.poller.Watch(descriptor, token)
+        match watched {
+            Ok: true
+            Err(error): false
+        }
+    }
+
+    // Stops watching a descriptor given to `Watch`. Do it before closing
+    // the descriptor.
+    fn Forget(&self, descriptor i32) void {
+        // A descriptor that was not watched needs nothing.
+        discard self.poller.Forget(descriptor)
+    }
+
+    // Waits until something needs attention, for at most the given
+    // milliseconds; a negative time waits without limit. When a message
+    // arrived, take it with `Next`.
+    fn Idle(&self, milliseconds i64) Wake {
+        var wake = Wake {
+            Token = 0
+            Arrived = false
+            TimedOut = false
+            Ended = false
+        }
+        if self.Pending() {
+            wake.Arrived = true
+            return wake
+        }
+        const ready = self.poller.Wait(milliseconds) else {
+            wake.Ended = true
+            return wake
+        }
+        if ready.TimedOut {
+            wake.TimedOut = true
+            return wake
+        }
+        if ready.Token == 2 {
+            wake.Ended = true
+            return wake
+        }
+        if ready.Token >= 16 {
+            wake.Token = ready.Token
+            return wake
+        }
+        wake.Arrived = true
+        wake
     }
 
     // Waits for the next method call, passing over everything else that

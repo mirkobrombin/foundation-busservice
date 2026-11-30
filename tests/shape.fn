@@ -1,0 +1,125 @@
+package busservice
+
+import dbus
+
+fn shapeBody(shape Shape) own dbus.Decoder {
+    const created = dbus.NewEncoder()
+    match created {
+        None: panic("no encoder")
+        Some(encoder): {
+            var body = encoder
+            if !shape.Encode(&body) {
+                panic("the value does not fit its signature")
+            }
+            const done = body.Finish()
+            match done {
+                None: panic("no body")
+                Some(data): dbus.NewDecoder($data, false)
+            }
+        }
+    }
+}
+
+test "a nested value is written the way its signature reads it" {
+    var shape = NewShape("aa{sv}")
+    shape.Count(2)
+    shape.Count(2)
+    shape.Text("Profile")
+    shape.Variant("s")
+    shape.Text("balanced")
+    shape.Text("Share")
+    shape.Variant("d")
+    shape.Real(0.25)
+    shape.Count(0)
+    var reader = shapeBody(shape)
+    const lists = reader.BeginArray(4)
+    expect(reader.More(lists))
+    const first = reader.BeginArray(8)
+    reader.BeginStruct()
+    expect(reader.String() == "Profile")
+    expect(reader.Signature() == "s")
+    expect(reader.String() == "balanced")
+    reader.BeginStruct()
+    expect(reader.String() == "Share")
+    expect(reader.Signature() == "d")
+    expect(reader.Double() == 0.25)
+    expect(!reader.More(first))
+    const second = reader.BeginArray(8)
+    expect(!reader.More(second))
+    expect(!reader.More(lists))
+    expect(!reader.Failed())
+    expect(reader.Remaining() == 0)
+}
+
+test "records and numbers of every width keep their place" {
+    var shape = NewShape("a(udu)yx")
+    shape.Count(2)
+    shape.Number(1700000000)
+    shape.Real(97.5)
+    shape.Number(2)
+    shape.Number(1700000030)
+    shape.Real(-1.0)
+    shape.Number(1)
+    shape.Number(200)
+    shape.Number(-5)
+    var reader = shapeBody(shape)
+    const end = reader.BeginArray(8)
+    reader.BeginStruct()
+    expect(reader.Uint32() == 1700000000)
+    expect(reader.Double() == 97.5)
+    expect(reader.Uint32() == 2)
+    reader.BeginStruct()
+    expect(reader.Uint32() == 1700000030)
+    expect(reader.Double() == -1.0)
+    expect(reader.Uint32() == 1)
+    expect(!reader.More(end))
+    expect(reader.Byte() == 200)
+    expect(reader.Int64() == -5)
+    expect(!reader.Failed())
+}
+
+test "leaves that do not fit the signature are refused" {
+    var short = NewShape("as")
+    short.Count(2)
+    short.Text("one")
+    const created = dbus.NewEncoder()
+    match created {
+        None: fail("no encoder")
+        Some(encoder): {
+            var body = encoder
+            expect(!short.Encode(&body))
+        }
+    }
+    var long = NewShape("s")
+    long.Text("one")
+    long.Text("two")
+    const again = dbus.NewEncoder()
+    match again {
+        None: fail("no encoder")
+        Some(encoder): {
+            var body = encoder
+            expect(!long.Encode(&body))
+        }
+    }
+}
+
+test "two sets tell which values differ" {
+    var before = NoValues()
+    before.Text("State", "idle")
+    before.Real("Percentage", 50.0)
+    before.Flag("Online", true)
+    var after = NoValues()
+    after.Text("State", "idle")
+    after.Real("Percentage", 49.0)
+    after.Flag("Online", true)
+    var list = NewShape("as")
+    list.Count(1)
+    list.Text("a:b")
+    after.Shaped("Names", list)
+    expect(after.Differing(before) == "Percentage Names")
+    expect(before.Differing(before) == "")
+    var reader = shapeBody(list)
+    const end = reader.BeginArray(4)
+    expect(reader.String() == "a:b")
+    expect(!reader.More(end))
+}

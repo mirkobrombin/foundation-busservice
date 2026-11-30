@@ -1,0 +1,321 @@
+package busservice
+
+import dbus
+import std.format
+import std.parse
+import std.text
+
+// A value of any D-Bus type, however nested. It is built leaf by leaf in
+// the order its signature reads them: before the items of an array comes
+// their count, and in place of a variant comes the signature of what it
+// holds, followed by that value.
+//
+// A list of two dictionaries from names to variants, `aa{sv}`:
+//
+//     var shape = busservice.NewShape("aa{sv}")
+//     shape.Count(2)
+//     shape.Count(1)
+//     shape.Text("Profile")
+//     shape.Variant("s")
+//     shape.Text("balanced")
+//     shape.Count(0)
+struct Shape {
+    // Holds the signature the leaves are read by.
+    Signature String
+    leaves String
+
+    fn put(&self, leaf String) void {
+        self.leaves += format.U64(text.ByteLen(leaf)) + ":" + leaf
+    }
+
+    // Says how many items the next array has.
+    fn Count(&self, items i32) void {
+        self.put(format.I32(items))
+    }
+
+    // Adds a text, an object path or a signature.
+    fn Text(&self, value String) void {
+        self.put(value)
+    }
+
+    // Says what kind of value the next variant holds.
+    fn Variant(&self, signature String) void {
+        self.put(signature)
+    }
+
+    // Adds a flag.
+    fn Flag(&self, value bool) void {
+        self.put(format.Bool(value))
+    }
+
+    // Adds a whole number of any kind but the unsigned one of 64 bits.
+    fn Number(&self, value i64) void {
+        self.put(format.I64(value))
+    }
+
+    // Adds an unsigned number of 64 bits.
+    fn Long(&self, value u64) void {
+        self.put(format.U64(value))
+    }
+
+    // Adds a real number.
+    fn Real(&self, value f64) void {
+        self.put(format.F64(value))
+    }
+
+    // Reports whether another value has the same kind and leaves.
+    fn Same(self, other Shape) bool {
+        self.Signature == other.Signature && self.leaves == other.leaves
+    }
+
+    // Writes the value into a message body.
+    fn Encode(self, &body dbus.Encoder) bool {
+        var reader = leafReader {
+            leaves = text.Copy(self.leaves)
+            position = 0
+            failed = false
+        }
+        encodeKinds(&body, self.Signature, &reader, 0)
+        !reader.failed && reader.position == text.ByteLen(self.leaves)
+    }
+}
+
+// Starts a value of the given signature.
+fn NewShape(signature String) Shape {
+    Shape { Signature = text.Copy(signature) leaves = "" }
+}
+
+struct leafReader {
+    leaves String
+    position u64
+    failed bool
+
+    fn next(&self) String {
+        const size = text.ByteLen(self.leaves)
+        var cursor = self.position
+        var length u64 = 0
+        var reading = true
+        while reading {
+            if cursor >= size {
+                self.failed = true
+                return ""
+            }
+            const code = text.ByteAt(self.leaves, cursor) else {
+                self.failed = true
+                return ""
+            }
+            cursor += 1
+            if code == 58 {
+                reading = false
+                continue
+            }
+            length = length * 10 + (code - 48)
+        }
+        const leaf = text.Slice(self.leaves, cursor, cursor + length) else {
+            self.failed = true
+            return ""
+        }
+        self.position = cursor + length
+        leaf
+    }
+}
+
+fn encodeKinds(
+    &body dbus.Encoder,
+    signature String,
+    &reader leafReader,
+    depth u64
+) void {
+    var cursor = dbus.NewSignatureCursor(signature)
+    while !cursor.Done() && !reader.failed {
+        const kind = cursor.Single()
+        if kind == "" {
+            reader.failed = true
+            return
+        }
+        encodeKind(&body, kind, &reader, depth)
+    }
+}
+
+fn inner(kind String) String {
+    const size = text.ByteLen(kind)
+    if size < 2 return ""
+    const part = text.Slice(kind, 1, size - 1) else {
+        return ""
+    }
+    part
+}
+
+fn encodeKind(
+    &body dbus.Encoder,
+    kind String,
+    &reader leafReader,
+    depth u64
+) void {
+    if depth > 32 {
+        reader.failed = true
+        return
+    }
+    const code = text.ByteAt(kind, 0) else {
+        reader.failed = true
+        return
+    }
+    if code == 97 {
+        const item = text.Slice(kind, 1, text.ByteLen(kind)) else {
+            reader.failed = true
+            return
+        }
+        const count = parse.I64(reader.next()) else {
+            reader.failed = true
+            return
+        }
+        const mark = body.BeginArray(dbus.AlignmentOf(item))
+        var index i64 = 0
+        while index < count && !reader.failed {
+            encodeKind(&body, item, &reader, depth + 1)
+            index += 1
+        }
+        body.EndArray(mark)
+        return
+    }
+    if code == 40 || code == 123 {
+        body.BeginStruct()
+        encodeKinds(&body, inner(kind), &reader, depth + 1)
+        return
+    }
+    if code == 118 {
+        const held = reader.next()
+        if reader.failed || !dbus.ValidSignature(held) {
+            reader.failed = true
+            return
+        }
+        body.Variant(held)
+        encodeKinds(&body, held, &reader, depth + 1)
+        return
+    }
+    encodeLeaf(&body, code, reader.next())
+}
+
+fn encodeLeaf(&body dbus.Encoder, code u64, leaf String) void {
+    if code == 115 {
+        body.String(leaf)
+        return
+    }
+    if code == 111 {
+        body.ObjectPath(leaf)
+        return
+    }
+    if code == 103 {
+        body.Signature(leaf)
+        return
+    }
+    if code == 98 {
+        body.Bool(leaf == "true")
+        return
+    }
+    if code == 100 {
+        const real = parse.F64(leaf) else {
+            body.Double(0.0)
+            return
+        }
+        body.Double(real)
+        return
+    }
+    if code == 116 {
+        const long = parse.U64(leaf) else {
+            body.Uint64(0)
+            return
+        }
+        body.Uint64(long)
+        return
+    }
+    const number = parse.I64(leaf) else {
+        encodeWhole(&body, code, 0)
+        return
+    }
+    encodeWhole(&body, code, number)
+}
+
+fn encodeWhole(&body dbus.Encoder, code u64, number i64) void {
+    if code == 120 {
+        body.Int64(number)
+        return
+    }
+    if code == 117 || code == 104 {
+        const value = u32.From(number) else {
+            body.Uint32(0)
+            return
+        }
+        body.Uint32(value)
+        return
+    }
+    if code == 105 {
+        const value = i32.From(number) else {
+            body.Int32(0)
+            return
+        }
+        body.Int32(value)
+        return
+    }
+    if code == 113 {
+        const value = u16.From(number) else {
+            body.Uint16(0)
+            return
+        }
+        body.Uint16(value)
+        return
+    }
+    if code == 110 {
+        const value = i16.From(number) else {
+            body.Int16(0)
+            return
+        }
+        body.Int16(value)
+        return
+    }
+    const value = u8.From(number) else {
+        body.Byte(0)
+        return
+    }
+    body.Byte(value)
+}
+
+// Answers a call with one value of any kind.
+fn ShapedReply(call dbus.Message, shape Shape) own dbus.Message {
+    var reply = dbus.NewReturn(call)
+    const created = dbus.NewEncoder()
+    match created {
+        None: Failed(call, "out of memory")
+        Some(encoder): {
+            var body = encoder
+            if !shape.Encode(&body) {
+                return Failed(call, "value does not fit its signature")
+            }
+            if !reply.SetArguments(shape.Signature, $body) {
+                return Failed(call, "reply too large")
+            }
+            reply
+        }
+    }
+}
+
+// Builds a signal carrying one value of any kind.
+fn ShapedSignal(
+    path String,
+    interface String,
+    member String,
+    shape Shape
+) own dbus.Message {
+    var signal = dbus.NewSignal(path, interface, member)
+    const created = dbus.NewEncoder()
+    match created {
+        None: signal
+        Some(encoder): {
+            var body = encoder
+            if !shape.Encode(&body) return signal
+            // A signal that cannot carry its value goes out empty.
+            discard signal.SetArguments(shape.Signature, $body)
+            signal
+        }
+    }
+}

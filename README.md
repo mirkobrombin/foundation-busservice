@@ -11,6 +11,10 @@ for the wire protocol and on `linux` for the socket.
 - `Introspection` writes the description of an object, and `ParentNode` the one of a path above
   it.
 - `Values` holds properties; `ValueReply`, `ValuesReply` and `ChangedSignal` send them.
+- `Shape` builds a value of any D-Bus type from its signature, for a property (`Values.Shaped`),
+  a reply (`ShapedReply`) or a signal (`ShapedSignal`).
+- `Bus.Subscribe` asks for signals; `Bus.Watch` and `Bus.Idle` let one loop wait for messages,
+  other descriptors and a deadline together.
 - `StartService` connects to the system bus, waiting for it early in the boot, and takes the
   service's name.
 - `Object` tells where a call goes (`Route`), describes itself and the paths above it

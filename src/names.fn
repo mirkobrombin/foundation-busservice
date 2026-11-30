@@ -72,6 +72,22 @@ methods Bus {
         .Err(.Protocol)
     }
 
+    // Asks the bus for the signals a match rule describes, such as
+    // `type='signal',member='NameOwnerChanged'`. They arrive among the
+    // other messages.
+    fn Subscribe(&self, rule String) bool {
+        const made = textCall("AddMatch", rule)
+        match made {
+            None: false
+            Some(call): {
+                const reply = self.Call($call) else {
+                    return false
+                }
+                reply.IsReturn()
+            }
+        }
+    }
+
     // Asks the bus which Unix user owns a connection.
     fn ConnectionUser(&self, name String) Result<u32, Error> {
         const made = textCall("GetConnectionUnixUser", name)

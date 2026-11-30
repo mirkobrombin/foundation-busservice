@@ -348,3 +348,36 @@ test "a service takes its name on the bus, and only one can" {
     bus.Close()
     expect(Describe(.Closed) == "connection closed")
 }
+
+test "a subscriber is woken by the signals it asked for" {
+    var watcher = connected()
+    while watcher.Idle(50).Arrived {
+        // The bus greets a new connection with a signal of its own.
+        discard watcher.Next()
+    }
+    expect(watcher.Idle(50).TimedOut)
+    const rule = "type='signal',interface='org.freedesktop.DBus'," +
+        "member='NameOwnerChanged',arg0='org.example.Watched'"
+    expect(watcher.Subscribe(rule))
+    var owner = connected()
+    const taken = owner.RequestName("org.example.Watched", 0)
+    match taken {
+        Ok(reply): {}
+        Err(error): fail("the name was refused")
+    }
+    var seen = false
+    var rounds = 0
+    while !seen && rounds < 8 {
+        rounds += 1
+        const wake = watcher.Idle(2000)
+        if !wake.Arrived break
+        const arrived = watcher.Next() else {
+            break
+        }
+        seen = arrived.IsSignal() && arrived.Member == "NameOwnerChanged"
+    }
+    expect(seen)
+    expect(!watcher.Watch(0, 3))
+    owner.Close()
+    watcher.Close()
+}
