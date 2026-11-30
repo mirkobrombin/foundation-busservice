@@ -1,7 +1,7 @@
 format foundation.lock/v1
-root busservice 0.1.5
+root busservice 0.1.6
 target linux
-package dbus 0.1.1 sha256:69872220486aad2927ca5508ec5998743adc37e00abb1f541a19e34ff8642a77 registry foundation
-package linux 0.1.18 sha256:4f82022318ece6fbf3123c20f5f824256fd42194eafcce304aceaeb9d971b70b registry foundation
+package dbus 0.1.2 sha256:7ee81d0d92e36acb0e20ea9c0443231f542aa9cddf74f6cef25f1f1d6c86d733 registry foundation
+package linux 0.1.19 sha256:426cf444964ecbf5c55a6865893a0ad18f78111e8d02ce1bf45a0bb133a8195b registry foundation
 edge busservice dbus
 edge busservice linux

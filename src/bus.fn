@@ -4,6 +4,8 @@ import dbus
 import linux
 import std.bytes
 import std.collections
+import std.format
+import std.parse
 import std.text
 
 // Tells why a conversation with the bus failed.
@@ -45,6 +47,8 @@ struct Bus {
     Name String
     // Holds the identifier the bus sent when it accepted the connection.
     ServerID String
+    passing bool
+    arrived String
 
     // Returns the descriptor of the socket, to watch for messages.
     fn Descriptor(self) i32 {
@@ -72,9 +76,10 @@ struct Bus {
         }
     }
 
-    fn read(self) Result<own dbus.Message, Error> {
+    fn read(&self) Result<own dbus.Message, Error> {
         const size = dbus.PreambleSize()
-        const head = readExactly(self.descriptor, size) else error {
+        var passed i32 = -1
+        const head = readStart(self.descriptor, size, &passed) else error {
             return .Err(error)
         }
         const parsed = dbus.ParsePreamble($head)
@@ -88,9 +93,139 @@ struct Bus {
                 }
                 const message = dbus.Parse(preamble, $rest)
                 match message {
-                    None: .Err(.Protocol)
-                    Some(found): .Ok(found)
+                    None: {
+                        linux.CloseDescriptor(passed)
+                        .Err(.Protocol)
+                    }
+                    Some(found): {
+                        self.keep(found, passed)
+                        .Ok(found)
+                    }
                 }
+            }
+        }
+    }
+
+    // Remembers the descriptor that came with a message until it is
+    // taken; one nobody takes is closed when sixteen newer ones wait.
+    fn keep(&self, message dbus.Message, passed i32) void {
+        if passed < 0 return
+        const mark = text.Copy(message.Sender) + " " +
+            format.U32(message.Serial) + " "
+        self.arrived += mark + format.I32(passed) + "\n"
+        var waiting = 0
+        var index u64 = 0
+        while index < text.ByteLen(self.arrived) {
+            const code = text.ByteAt(self.arrived, index) else {
+                return
+            }
+            index += 1
+            if code == 10 {
+                waiting += 1
+            }
+        }
+        if waiting <= 16 return
+        const first = text.Find(self.arrived, "\n")
+        match first {
+            None: {}
+            Some(end): {
+                const line = text.Slice(self.arrived, 0, end) else {
+                    return
+                }
+                linux.CloseDescriptor(lastNumber(line))
+                const rest = text.Slice(
+                    self.arrived,
+                    end + 1,
+                    text.ByteLen(self.arrived)
+                ) else {
+                    return
+                }
+                self.arrived = rest
+            }
+        }
+    }
+
+    // Reports whether the bus lets descriptors travel with messages.
+    fn Passing(self) bool {
+        self.passing
+    }
+
+    // Takes the descriptor that came with a message, or -1 when none
+    // did or it was taken already. The caller closes it.
+    fn TakeDescriptor(&self, message dbus.Message) i32 {
+        const mark = "\n" + text.Copy(message.Sender) + " " +
+            format.U32(message.Serial) + " "
+        const held = "\n" + self.arrived
+        const found = text.Find(held, mark)
+        match found {
+            None: -1
+            Some(at): {
+                const from = at + text.ByteLen(mark)
+                var end = from
+                var scanning = true
+                while scanning && end < text.ByteLen(held) {
+                    const code = text.ByteAt(held, end) else {
+                        return -1
+                    }
+                    if code == 10 {
+                        scanning = false
+                    } else {
+                        end += 1
+                    }
+                }
+                const digits = text.Slice(held, from, end) else {
+                    return -1
+                }
+                const before = text.Slice(held, 1, at + 1) else {
+                    return -1
+                }
+                const size = text.ByteLen(held)
+                const after = text.Slice(held, end + 1, size) else {
+                    return -1
+                }
+                self.arrived = before + after
+                lastNumber(digits)
+            }
+        }
+    }
+
+    // Sends a message with one descriptor: the receiver gets a
+    // descriptor of its own for the same open file, at position 0 for a
+    // value of kind `h`. The caller still owns the descriptor. It fails
+    // when the bus does not let descriptors travel.
+    fn SendWith(
+        &self,
+        $message own dbus.Message,
+        descriptor i32
+    ) Result<u32, Error> {
+        if !self.passing return .Err(.Rejected)
+        self.serial += 1
+        if self.serial == 0 {
+            self.serial = 1
+        }
+        var carrying = message
+        carrying.Descriptors = 1
+        const wire = dbus.Marshal(carrying, self.serial)
+        match wire {
+            None: .Err(.Invalid)
+            Some(data): {
+                const size = data.Len() else {
+                    return .Err(.Invalid)
+                }
+                const sent = linux.WriteWithDescriptor(
+                    self.descriptor,
+                    data,
+                    descriptor
+                ) else {
+                    return .Err(.Io)
+                }
+                if sent < size {
+                    const rest = data.Slice(sent, size) else {
+                        return .Err(.Io)
+                    }
+                    if !writeAll(self.descriptor, rest) return .Err(.Io)
+                }
+                .Ok(self.serial)
             }
         }
     }
@@ -280,6 +415,64 @@ fn readExactly(descriptor i32, count u64) Result<own bytes.Bytes, Error> {
     .Ok(whole)
 }
 
+// Reads the fixed start of a message and takes the descriptor that came
+// with it, which rides on its first byte.
+fn readStart(
+    descriptor i32,
+    count u64,
+    &passed i32
+) Result<own bytes.Bytes, Error> {
+    const first = linux.ReadWithDescriptor(descriptor, count, &passed) else {
+        return .Err(.Io)
+    }
+    const got = first.Len() else {
+        return .Err(.Io)
+    }
+    if got == 0 return .Err(.Closed)
+    if got == count return .Ok(first)
+    const opened = bytes.NewBuilder(count) else {
+        return .Err(.Protocol)
+    }
+    var builder = opened
+    // The builder was made for exactly `count` bytes.
+    discard builder.Write(first)
+    const rest = readExactly(descriptor, count - got) else error {
+        return .Err(error)
+    }
+    // The same goes for what was left to read.
+    discard builder.Write(rest)
+    const whole = builder.Finish() else {
+        return .Err(.Protocol)
+    }
+    .Ok(whole)
+}
+
+// Returns the number a text ends with after its last space, or -1.
+fn lastNumber(line String) i32 {
+    var start = text.ByteLen(line)
+    var scanning = true
+    while scanning && start > 0 {
+        const code = text.ByteAt(line, start - 1) else {
+            return -1
+        }
+        if code == 32 {
+            scanning = false
+        } else {
+            start -= 1
+        }
+    }
+    const digits = text.Slice(line, start, text.ByteLen(line)) else {
+        return -1
+    }
+    const number = parse.I64(digits) else {
+        return -1
+    }
+    const fit = i32.From(number) else {
+        return -1
+    }
+    fit
+}
+
 // Reads one line of the handshake, without its end, at most 512 bytes.
 fn readLine(descriptor i32) Result<String, Error> {
     var line = ""
@@ -319,7 +512,13 @@ fn trimmed(line String) String {
     kept
 }
 
-fn handshake(descriptor i32) Result<String, Error> {
+// What the bus said when it accepted the connection.
+struct greeting {
+    id String
+    passing bool
+}
+
+fn handshake(descriptor i32) Result<greeting, Error> {
     const hello = bytes.FromText("\0AUTH EXTERNAL\r\n")
     if !writeAll(descriptor, hello) return .Err(.Io)
     const challenge = readLine(descriptor) else error {
@@ -334,8 +533,13 @@ fn handshake(descriptor i32) Result<String, Error> {
     const id = text.Slice(verdict, 3, text.ByteLen(verdict)) else {
         return .Err(.Rejected)
     }
+    const asking = bytes.FromText("NEGOTIATE_UNIX_FD\r\n")
+    if !writeAll(descriptor, asking) return .Err(.Io)
+    const agreed = readLine(descriptor) else error {
+        return .Err(error)
+    }
     if !writeAll(descriptor, bytes.FromText("BEGIN\r\n")) return .Err(.Io)
-    .Ok(id)
+    .Ok(greeting { id = id passing = text.StartsWith(agreed, "AGREE_UNIX_FD") })
 }
 
 fn firstText(message dbus.Message) String {
@@ -357,7 +561,7 @@ fn Connect(path String) Result<own Bus, Error> {
     const descriptor = linux.ConnectLocal(path, 0) else {
         return .Err(.Io)
     }
-    const id = handshake(descriptor) else error {
+    const greeted = handshake(descriptor) else error {
         linux.CloseDescriptor(descriptor)
         return .Err(error)
     }
@@ -375,17 +579,19 @@ fn Connect(path String) Result<own Bus, Error> {
         waiting = collections.NewQueue<own dbus.Message>()
         poller = poller
         Name = ""
-        ServerID = id
+        ServerID = text.Copy(greeted.id)
+        passing = greeted.passing
+        arrived = ""
     }
-    const greeted = bus.Call(busCall("Hello")) else error {
+    const welcomed = bus.Call(busCall("Hello")) else error {
         bus.Close()
         return .Err(error)
     }
-    if !greeted.IsReturn() {
+    if !welcomed.IsReturn() {
         bus.Close()
         return .Err(.Rejected)
     }
-    bus.Name = firstText(greeted)
+    bus.Name = firstText(welcomed)
     .Ok(bus)
 }
 

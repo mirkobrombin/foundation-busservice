@@ -124,6 +124,22 @@ methods Bus {
         discard self.Send($reply)
     }
 
+    // Sends the answer to a call with one descriptor, as `SendWith`
+    // does. It reports whether the answer left.
+    fn AnswerWith(
+        &self,
+        call dbus.Message,
+        $reply own dbus.Message,
+        descriptor i32
+    ) bool {
+        if call.NoReply return true
+        const sent = self.SendWith($reply, descriptor)
+        match sent {
+            Ok(serial): true
+            Err(error): false
+        }
+    }
+
     // Sends a signal. Nobody may be listening.
     fn Announce(&self, $signal own dbus.Message) void {
         // A signal nobody receives is not an error.

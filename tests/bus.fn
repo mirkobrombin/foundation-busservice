@@ -2,6 +2,7 @@ package busservice
 
 import dbus
 import linux
+import std.bytes
 import std.env
 import std.text
 
@@ -405,4 +406,87 @@ test "a subscriber is woken by the signals it asked for" {
     expect(!watcher.Watch(0, 3))
     owner.Close()
     watcher.Close()
+}
+
+test "a descriptor travels with the answer to a call" {
+    var server = connected()
+    var client = connected()
+    expect(server.Passing() && client.Passing())
+    const taken = server.RequestName("org.example.Passing", 0)
+    match taken {
+        Ok(reply): {}
+        Err(error): fail("the name was refused")
+    }
+    const asked = client.Send(
+        dbus.NewMethodCall(
+            "org.example.Passing",
+            "/org/example",
+            "org.example.Passing",
+            "Take"
+        )
+    )
+    var serial u32 = 0
+    match asked {
+        Ok(sent): {
+            serial = sent
+        }
+        Err(error): fail("the call did not leave")
+    }
+    const ends = linux.Pipe() else {
+        fail("no pipe")
+        return
+    }
+    var answered = false
+    var rounds = 0
+    while !answered && rounds < 8 {
+        rounds += 1
+        const arrived = server.Await()
+        match arrived {
+            None: fail("the server heard nothing")
+            Some(call): {
+                if !call.IsCall() || call.Member != "Take" continue
+                var handle = NewShape("h")
+                handle.Number(0)
+                const reply = ShapedReply(call, handle)
+                answered = server.AnswerWith(call, $reply, ends.Reader)
+            }
+        }
+    }
+    expect(answered)
+    var passed i32 = -1
+    rounds = 0
+    while passed < 0 && rounds < 8 {
+        rounds += 1
+        const arrived = client.Await()
+        match arrived {
+            None: fail("the client heard nothing")
+            Some(reply): {
+                if reply.ReplySerial != serial continue
+                expect(reply.IsReturn() && reply.Descriptors == 1)
+                passed = client.TakeDescriptor(reply)
+                expect(client.TakeDescriptor(reply) == -1)
+            }
+        }
+    }
+    expect(passed >= 0)
+    const word = bytes.FromText("through")
+    const written = linux.WriteSome(ends.Writer, word) else {
+        fail("the pipe took nothing")
+        return
+    }
+    expect(written == 7)
+    const read = linux.ReadSome(passed, 64) else {
+        fail("the passed descriptor gives nothing")
+        return
+    }
+    const words = read.Text() else {
+        fail("no text")
+        return
+    }
+    expect(words == "through")
+    linux.CloseDescriptor(passed)
+    linux.CloseDescriptor(ends.Reader)
+    linux.CloseDescriptor(ends.Writer)
+    server.Close()
+    client.Close()
 }
