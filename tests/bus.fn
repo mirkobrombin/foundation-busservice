@@ -499,3 +499,36 @@ test "a descriptor travels with the answer to a call" {
     server.Close()
     client.Close()
 }
+
+test "an urgent watch wakes on exceptional conditions only, not on data" {
+    var bus = connected()
+    const ends = linux.Pipe() else {
+        fail("no pipe")
+        return
+    }
+    expect(!bus.WatchUrgent(ends.Reader, 3))
+    expect(bus.WatchUrgent(ends.Reader, 20))
+    const written = linux.WriteSome(ends.Writer, bytes.FromText("x"))
+    match written {
+        Ok(count): expect(count == 1)
+        Err(error): fail("cannot write")
+    }
+    var quiet = bus.Idle(200)
+    while quiet.Arrived {
+        const message = bus.Next() else {
+            fail("the bus went away")
+            return
+        }
+        discard message
+        quiet = bus.Idle(200)
+    }
+    expect(quiet.TimedOut && quiet.Token == 0)
+    bus.Forget(ends.Reader)
+    expect(bus.Watch(ends.Reader, 21))
+    const woken = bus.Idle(2000)
+    expect(woken.Token == 21)
+    bus.Forget(ends.Reader)
+    linux.CloseDescriptor(ends.Reader)
+    linux.CloseDescriptor(ends.Writer)
+    bus.Close()
+}

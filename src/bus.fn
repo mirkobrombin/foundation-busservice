@@ -305,6 +305,18 @@ struct Bus {
         }
     }
 
+    // Has a descriptor wake `Idle` on an exceptional condition instead of
+    // data, as a sysfs attribute raises when its value changes. `token`
+    // follows the rules of `Watch`.
+    fn WatchUrgent(&self, descriptor i32, token u64) bool {
+        if token < 16 return false
+        const watched = self.poller.WatchUrgent(descriptor, token)
+        match watched {
+            Ok: true
+            Err(error): false
+        }
+    }
+
     // Stops watching a descriptor given to `Watch`. Do it before closing
     // the descriptor.
     fn Forget(&self, descriptor i32) void {
