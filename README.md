@@ -11,6 +11,8 @@ for the wire protocol and on `linux` for the socket.
 - `Introspection` writes the description of an object, and `ParentNode` the one of a path above
   it.
 - `Values` holds properties; `ValueReply`, `ValuesReply` and `ChangedSignal` send them.
+- `StartService` connects to the system bus, waiting for it early in the boot, and takes the
+  service's name.
 - `Object` tells where a call goes (`Route`), describes itself and the paths above it
   (`Described`) and answers for read-only properties (`ReadOnly`). `Bus.Answer` and
   `Bus.Announce` send what comes of it.

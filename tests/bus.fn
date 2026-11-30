@@ -331,3 +331,20 @@ test "a call is routed to the interface it names or to its method" {
     expect(routed("/other", "", "Introspect") == "introspect")
     expect(routed(here, "", "Nope") == "no-method")
 }
+
+test "a service takes its name on the bus, and only one can" {
+    const first = StartService("org.example.Started")
+    var bus = match first {
+        Ok(found): found
+        Err(reason): panic(reason)
+    }
+    const second = StartService("org.example.Started")
+    match second {
+        Ok(other): panic("two services own one name")
+        Err(reason): {
+            expect(reason == "org.example.Started already owned - not starting")
+        }
+    }
+    bus.Close()
+    expect(Describe(.Closed) == "connection closed")
+}

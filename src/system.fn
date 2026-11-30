@@ -1,0 +1,77 @@
+package busservice
+
+import dbus
+import linux
+import std.env
+
+// Says in words what went wrong on a connection.
+fn Describe(error Error) String {
+    match error {
+        Closed: "connection closed"
+        Io: "cannot reach the bus"
+        Rejected: "the bus refused the request"
+        Protocol: "the bus sent an invalid message"
+        Invalid: "the message could not be written"
+    }
+}
+
+// Returns the socket of the system bus: the one DBUS_SYSTEM_BUS_ADDRESS
+// names, or the usual one.
+fn SystemSocket() String {
+    const usual = "/run/dbus/system_bus_socket"
+    const configured = env.Get("DBUS_SYSTEM_BUS_ADDRESS") else {
+        return usual
+    }
+    match configured {
+        None: usual
+        Some(address): SocketPath(address, usual)
+    }
+}
+
+// Connects to the system bus, trying again for a minute while it is not
+// there yet, as a service started early in the boot needs.
+fn ConnectSystem() Result<own Bus, Error> {
+    var attempts = 0
+    while true {
+        const opened = Connect(SystemSocket())
+        match opened {
+            Ok(bus): {
+                return .Ok(bus)
+            }
+            Err(error): {
+                if attempts >= 300 return .Err(error)
+            }
+        }
+        attempts += 1
+        linux.Pause(200)
+    }
+    .Err(.Io)
+}
+
+// Starts a service on the system bus: connects, holds the termination
+// signals so that `AwaitCall` ends on them, and takes a well-known name
+// nobody else may have. The error says what a log needs.
+fn StartService(name String) Result<own Bus, String> {
+    const opened = ConnectSystem()
+    var bus = match opened {
+        Ok(found): found
+        Err(error): {
+            return .Err("system bus: " + Describe(error))
+        }
+    }
+    if !bus.HoldTermination() {
+        return .Err("cannot hold the termination signals")
+    }
+    const owned = bus.RequestName(name, dbus.DoNotQueue())
+    const primary = match owned {
+        Ok(reply): match reply {
+            PrimaryOwner: true
+            _: false
+        }
+        Err(error): {
+            return .Err("request name " + name + ": " + Describe(error))
+        }
+    }
+    if !primary return .Err(name + " already owned - not starting")
+    .Ok(bus)
+}
