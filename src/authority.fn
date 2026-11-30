@@ -38,9 +38,7 @@ struct Authority {
             return .Unknown
         }
         if user == 0 return .Allowed
-        const known = bus.NameHasOwner(polkitName()) ||
-            bus.Activatable(polkitName())
-        if known {
+        if bus.PolkitKnown() {
             const answer = askPolkit(&bus, sender, permission, interactive)
             match answer {
                 Some(authorized): {
@@ -203,14 +201,15 @@ fn spaced(names String, name String) bool {
     }
 }
 
-// Asks polkit whether the owner of a bus name may perform an action.
-// Nothing means polkit gave no answer.
-fn askPolkit(
-    &bus Bus,
+// Builds the call that asks polkit whether the owner of a bus name may
+// perform an action. `interactive` lets polkit ask the user for a
+// password. Sent with Bus.Send, it lets a service go on serving while
+// polkit waits for the user, and match the answer by its reply serial.
+fn PolkitQuestion(
     sender String,
     permission String,
     interactive bool
-) Option<bool> {
+) Option<own dbus.Message> {
     var call = dbus.NewMethodCall(
         polkitName(),
         "/org/freedesktop/PolicyKit1/Authority",
@@ -243,10 +242,13 @@ fn askPolkit(
     body.Uint32(flags)
     body.String("")
     if !call.SetArguments("(sa{sv})sa{ss}us", $body) return .None
-    const reply = bus.Call($call) else {
-        return .None
-    }
-    if !reply.IsReturn() return .None
+    .Some($call)
+}
+
+// Reads whether polkit authorized the action it was asked about. Nothing
+// means it gave no answer: an error, or a reply of another shape.
+fn PolkitAnswer(reply dbus.Message) Option<bool> {
+    if !reply.IsReturn() || reply.Signature != "(bba{ss})" return .None
     const arguments = reply.Arguments()
     match arguments {
         None: .None
@@ -256,6 +258,33 @@ fn askPolkit(
             const authorized = reader.Bool()
             if reader.Failed() return .None
             .Some(authorized)
+        }
+    }
+}
+
+methods Bus {
+    // Reports whether polkit runs on the bus or can be started on it.
+    fn PolkitKnown(&self) bool {
+        self.NameHasOwner(polkitName()) || self.Activatable(polkitName())
+    }
+}
+
+// Asks polkit whether the owner of a bus name may perform an action,
+// waiting for the answer. Nothing means polkit gave no answer.
+fn askPolkit(
+    &bus Bus,
+    sender String,
+    permission String,
+    interactive bool
+) Option<bool> {
+    const question = PolkitQuestion(sender, permission, interactive)
+    match question {
+        None: .None
+        Some(call): {
+            const reply = bus.Call($call) else {
+                return .None
+            }
+            PolkitAnswer(reply)
         }
     }
 }

@@ -1,0 +1,298 @@
+package busservice
+
+import std.text
+import texts
+
+fn endOfText() u64 {
+    1114112
+}
+
+// Reports whether a character is one of the ASCII characters of a set.
+fn oneOf(set String, code u64) bool {
+    if code >= 128 return false
+    var index u64 = 0
+    while index < text.ByteLen(set) {
+        if texts.ByteAt(set, index) == code return true
+        index += 1
+    }
+    false
+}
+
+fn punctuation(code u64) String {
+    if oneOf("[]{}<>:,", code) return texts.FromCode(code)
+    ""
+}
+
+// Names the signature a type keyword stands for, or nothing for a word
+// that is not one. "double" stands for "f", which is no type at all, so
+// that a value written with it never parses.
+fn keywordSignature(word String) String {
+    const table = texts.Fields(
+        "boolean b byte y int16 n uint16 q int32 i uint32 u int64 x " +
+        "uint64 t double f string s objectpath o signature g"
+    )
+    var index = 0
+    while index + 1 < table.Len() {
+        if table.At(index) == word return text.Copy(table.At(index + 1))
+        index += 2
+    }
+    ""
+}
+
+// Cuts a GVariant text into tokens: one byte of kind for each in kinds
+// and its text in values. A token that cannot be read ends the list with
+// kind "!"; a text read to its end ends it with kind "E".
+struct variantLexer {
+    input String
+    size u64
+    start u64
+    position u64
+    width u64
+    kinds String
+    values texts.List
+    stopped bool
+
+    fn next(&self) u64 {
+        if self.position >= self.size {
+            self.width = 0
+            return endOfText()
+        }
+        const rune = texts.RuneAt(self.input, self.position)
+        self.width = rune.Width
+        self.position += rune.Width
+        rune.Code
+    }
+
+    fn backup(&self) void {
+        const width = self.width
+        self.position -= width
+    }
+
+    fn peek(&self) u64 {
+        const code = self.next()
+        self.backup()
+        code
+    }
+
+    fn accept(&self, set String) bool {
+        if oneOf(set, self.next()) return true
+        self.backup()
+        false
+    }
+
+    fn emit(&self, kind String) void {
+        self.kinds += kind
+        self.values.Append(texts.Slice(self.input, self.start, self.position))
+        self.start = self.position
+    }
+
+    fn fail(&self, reason String) void {
+        self.kinds += "!"
+        self.values.Append(text.Copy(reason))
+        self.stopped = true
+    }
+
+    fn word(&self, expected String) bool {
+        const end = self.position + text.ByteLen(expected)
+        if end > self.size return false
+        if texts.Slice(self.input, self.position, end) != expected return false
+        self.position = end
+        true
+    }
+
+    fn run(&self) void {
+        var state = self.normal()
+        while state != 0 {
+            if state == 1 {
+                self.quotedText("q", "unterminated string")
+            }
+            if state == 2 {
+                self.typeName()
+            }
+            if state == 3 {
+                self.number()
+            }
+            if state == 4 {
+                self.quotedText("y", "unterminated bytestring")
+            }
+            if self.stopped return
+            state = self.normal()
+        }
+    }
+
+    // Reads tokens until one needs a state of its own, which it names:
+    // 1 a string, 2 a type, 3 a number, 4 a byte string, 0 the end.
+    fn normal(&self) u64 {
+        var state u64 = 5
+        while state == 5 {
+            state = self.normalStep()
+        }
+        state
+    }
+
+    fn normalStep(&self) u64 {
+        const code = self.next()
+        if code == endOfText() {
+            self.emit("E")
+            return 0
+        }
+        const mark = punctuation(code)
+        if mark != "" {
+            self.emit(mark)
+            return 5
+        }
+        if code == 39 || code == 34 || code == 64 {
+            self.backup()
+            if code == 64 return 2
+            return 1
+        }
+        if texts.IsSpace(code) {
+            self.start = self.position
+            return 5
+        }
+        if texts.IsNumber(code) || code == 43 || code == 45 {
+            self.backup()
+            return 3
+        }
+        self.wordStep(code)
+    }
+
+    fn wordStep(&self, code u64) u64 {
+        if code == 98 {
+            const quote = self.peek()
+            if quote == 34 || quote == 39 return 4
+            self.position = self.start + 1
+            self.width = 1
+        }
+        self.backup()
+        if self.word("true") || self.word("false") {
+            self.emit("b")
+            return 5
+        }
+        2
+    }
+
+    fn quotedText(&self, kind String, reason String) void {
+        const quote = self.next()
+        var reading = true
+        while reading {
+            const code = self.next()
+            if code == 92 && self.next() != endOfText() continue
+            if code == 92 || code == endOfText() {
+                self.fail(reason)
+                return
+            }
+            reading = code != quote
+        }
+        self.emit(kind)
+    }
+
+    fn typeName(&self) void {
+        const marked = self.accept("@")
+        var reading = true
+        while reading {
+            const code = self.next()
+            reading = code != endOfText() && !texts.IsSpace(code)
+            if code != endOfText() && !reading {
+                self.backup()
+            }
+        }
+        if marked {
+            const from = self.start + 1
+            const written = texts.Slice(self.input, from, self.position)
+            if !goSignature(written) {
+                self.fail("invalid signature")
+                return
+            }
+            self.emit("t")
+            return
+        }
+        const written = texts.Slice(self.input, self.start, self.position)
+        if keywordSignature(written) == "" {
+            self.fail("unrecognized type")
+            return
+        }
+        self.emit("t")
+    }
+
+    fn digits(&self, set String) void {
+        var reading = true
+        while reading {
+            reading = oneOf(set, self.next())
+        }
+        self.backup()
+    }
+
+    fn number(&self) void {
+        // A number has at most one sign.
+        discard self.accept("+-")
+        var set = "0123456789"
+        if self.accept("0") {
+            set = "01234567"
+            if self.accept("x") {
+                set = "0123456789abcdefABCDEF"
+            }
+        }
+        self.digits(set)
+        if self.accept(".") {
+            self.digits(set)
+        }
+        if self.accept("eE") {
+            // An exponent has at most one sign.
+            discard self.accept("+-")
+            self.digits("0123456789")
+        }
+        if texts.IsLetter(self.peek()) || self.position == self.start {
+            self.fail("bad number syntax")
+            return
+        }
+        self.emit("0")
+    }
+}
+
+// Reports whether no digit outside ASCII stands outside quotes. The godbus
+// lexer starts a number on any digit but reads only ASCII ones, so it never
+// moves past such a text.
+fn numbersQuoted(value String) bool {
+    var quote u64 = 0
+    var escaped = false
+    var index u64 = 0
+    const size = text.ByteLen(value)
+    while index < size {
+        const rune = texts.RuneAt(value, index)
+        index += rune.Width
+        const code = rune.Code
+        if escaped {
+            escaped = false
+            continue
+        }
+        if quote != 0 {
+            escaped = code == 92
+            if code == quote {
+                quote = 0
+            }
+            continue
+        }
+        if code == 39 || code == 34 {
+            quote = code
+            continue
+        }
+        if code > 127 && texts.IsNumber(code) return false
+    }
+    true
+}
+
+fn lexVariant(value String) variantLexer {
+    var lexer = variantLexer {
+        input = text.Copy(value)
+        size = text.ByteLen(value)
+        start = 0
+        position = 0
+        width = 0
+        kinds = ""
+        values = texts.NewList()
+        stopped = false
+    }
+    lexer.run()
+    lexer
+}

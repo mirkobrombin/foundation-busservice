@@ -1,0 +1,445 @@
+package busservice
+
+import std.format
+import std.parse
+import std.text
+import texts
+
+methods variantParser {
+    // Writes a node as a value of a signature, failing where godbus fails
+    // or panics.
+    fn value(self, id i32, signature String, &shape Shape) bool {
+        const kind = self.kindOf(id)
+        if kind == "v" return self.variantValue(id, signature, &shape)
+        if kind == "a" return self.listValue(id, signature, &shape)
+        if kind == "d" return self.entriesValue(id, signature, &shape)
+        const mark = self.marks.At(id)
+        if mark != "" && mark != signature return false
+        leafValue(kind, self.raw.At(id), signature, &shape)
+    }
+
+    fn variantValue(self, id i32, signature String, &shape Shape) bool {
+        if signature != "v" return false
+        const child = idOf(self.members.At(id))
+        const inner = self.infer(child) else {
+            return false
+        }
+        const held = goSig(inner)
+        shape.Variant(held)
+        self.value(child, inner, &shape) && goTypeValid(held)
+    }
+
+    fn listValue(self, id i32, signature String, &shape Shape) bool {
+        if !sliceKind(signature) return false
+        const set = self.setAt(self.sets, id)
+        if set.Len() == 0 {
+            shape.Count(0)
+            return true
+        }
+        if !set.Contains(signature) return false
+        const children = self.childrenOf(id)
+        shape.Count(children.Len())
+        const item = tail(signature, 1)
+        var index = 0
+        while index < children.Len() {
+            if !self.value(idOf(children.At(index)), item, &shape) return false
+            index += 1
+        }
+        true
+    }
+
+    fn entriesValue(self, id i32, signature String, &shape Shape) bool {
+        const set = self.sigsOf(id)
+        if set.Len() == 0 {
+            if !text.StartsWith(signature, "a{") return false
+            shape.Count(0)
+            return true
+        }
+        if !set.Contains(signature) return false
+        const children = self.childrenOf(id)
+        var keys = texts.NewList()
+        var entries = texts.NewList()
+        var index = 0
+        while index + 1 < children.Len() {
+            const key = idOf(children.At(index))
+            const value = idOf(children.At(index + 1))
+            index += 2
+            if !self.entryInto(key, value, signature, &keys, &entries) {
+                return false
+            }
+        }
+        shape.Count(entries.Len())
+        shape.leaves += texts.Join(entries, "")
+        true
+    }
+
+    // Adds one entry to a dictionary, in place of an earlier one with a
+    // key Go takes as the same.
+    fn entryInto(
+        self,
+        key i32,
+        value i32,
+        signature String,
+        &keys texts.List,
+        &entries texts.List
+    ) bool {
+        const keyKind = texts.Slice(signature, 2, 3)
+        const end = text.ByteLen(signature) - 1
+        const valueKind = texts.Slice(signature, 3, end)
+        var keyShape = NewShape(keyKind)
+        var valueShape = NewShape(valueKind)
+        if !self.value(key, keyKind, &keyShape) return false
+        if !self.value(value, valueKind, &valueShape) return false
+        if keyKind == "v" && self.holdsList(key) return false
+        const identity = keyShape.identity()
+        const known = keys.Find(identity)
+        if known >= 0 {
+            keys = keys.WithoutAt(known)
+            entries = entries.WithoutAt(known)
+        }
+        keys.Append(text.Copy(identity))
+        entries.Append(keyShape.leaves + valueShape.leaves)
+        true
+    }
+
+    // Reports whether a variant holds a list or a map, at any depth of
+    // variants: Go cannot use such a value as a map key.
+    fn holdsList(self, id i32) bool {
+        const child = idOf(self.members.At(id))
+        const inner = self.infer(child) else {
+            return false
+        }
+        if text.Contains(goSig(inner), "a") return true
+        inner == "v" && self.holdsList(child)
+    }
+}
+
+methods Shape {
+    // Writes the value so that two keys Go takes as one write the same.
+    fn identity(self) String {
+        var reader = leafReader {
+            leaves = text.Copy(self.leaves)
+            position = 0
+            failed = false
+            canonical = true
+        }
+        printKinds(self.Signature, &reader, 0)
+    }
+}
+
+fn leafValue(kind String, raw String, signature String, &shape Shape) bool {
+    if kind == "n" return numberLeaf(raw, signature, &shape)
+    if kind == "s" {
+        if !stringKinds().Contains(signature) return false
+        shape.Text(raw)
+        return true
+    }
+    if kind == "b" {
+        if signature != "b" return false
+        shape.Flag(raw == "true")
+        return true
+    }
+    if signature != "ay" return false
+    const numbers = texts.Fields(raw)
+    shape.Count(numbers.Len())
+    var index = 0
+    while index < numbers.Len() {
+        shape.Number(i64.From(idOf(numbers.At(index))))
+        index += 1
+    }
+    true
+}
+
+fn unsignedBits(kind String) u64 {
+    if kind == "y" return 8
+    if kind == "q" return 16
+    if kind == "u" return 32
+    if kind == "t" return 64
+    0
+}
+
+fn signedBits(kind String) u64 {
+    if kind == "n" return 16
+    if kind == "i" return 32
+    if kind == "x" return 64
+    0
+}
+
+// Writes a number token as a value of a signature, the way godbus reads
+// it: "0x" makes it hexadecimal and a leading zero after that octal.
+fn numberLeaf(raw String, kind String, &shape Shape) bool {
+    if kind == "d" {
+        const real = goFloat(raw) else {
+            return false
+        }
+        shape.Real(real)
+        return true
+    }
+    var digits = text.Copy(raw)
+    var base u64 = 10
+    if text.StartsWith(digits, "0x") {
+        base = 16
+        digits = tail(digits, 2)
+    }
+    if text.StartsWith(digits, "0") && text.ByteLen(digits) != 1 {
+        base = 8
+        digits = tail(digits, 1)
+    }
+    const bits = unsignedBits(kind)
+    if bits != 0 {
+        const value = goUnsigned(digits, base, bits) else {
+            return false
+        }
+        if kind == "t" {
+            shape.Long(value)
+            return true
+        }
+        const fit = i64.From(value) else {
+            return false
+        }
+        shape.Number(fit)
+        return true
+    }
+    const width = signedBits(kind)
+    if width == 0 return false
+    const value = goSigned(digits, base, width) else {
+        return false
+    }
+    shape.Number(value)
+    true
+}
+
+fn digitValue(code u64) u64 {
+    if code >= 48 && code <= 57 return code - 48
+    if code >= 97 && code <= 102 return code - 87
+    if code >= 65 && code <= 70 return code - 55
+    99
+}
+
+// Reads digits of a base as strconv.ParseUint does, below 2 to the bits.
+fn goUnsigned(digits String, base u64, bits u64) Result<u64, String> {
+    const size = text.ByteLen(digits)
+    if size == 0 return .Err("refused")
+    const most u64 = 18446744073709551615
+    var value u64 = 0
+    var index u64 = 0
+    while index < size {
+        const digit = digitValue(texts.ByteAt(digits, index))
+        if digit >= base || value > (most - digit) / base return .Err("refused")
+        value = value * base + digit
+        index += 1
+    }
+    if bits < 64 && (value >> bits) != 0 return .Err("refused")
+    .Ok(value)
+}
+
+// Reads digits with an optional sign as strconv.ParseInt does.
+fn goSigned(digits String, base u64, bits u64) Result<i64, String> {
+    const first = texts.ByteAt(digits, 0)
+    const negative = first == 45
+    var rest = text.Copy(digits)
+    if first == 43 || first == 45 {
+        rest = tail(digits, 1)
+    }
+    const size = goUnsigned(rest, base, 64) else {
+        return .Err("refused")
+    }
+    const limit u64 = 1 << (bits - 1)
+    if (!negative && size >= limit) || size > limit return .Err("refused")
+    if !negative || size == 0 {
+        const fit = i64.From(size) else {
+            return .Err("refused")
+        }
+        return .Ok(fit)
+    }
+    const below = i64.From(size - 1) else {
+        return .Err("refused")
+    }
+    .Ok(-below - 1)
+}
+
+fn decimalRun(raw String, from u64) u64 {
+    var index = from
+    while oneOf("0123456789", texts.ByteAt(raw, index)) {
+        index += 1
+    }
+    index
+}
+
+// Reads a number token as strconv.ParseFloat does. The tokens that reach
+// it hold no letters but "e", "E" and "x", and a hexadecimal one is never a
+// float without the exponent "p" it cannot hold.
+fn goFloat(raw String) Result<f64, String> {
+    var at u64 = 0
+    var sign = ""
+    if oneOf("+-", texts.ByteAt(raw, 0)) {
+        at = 1
+        if texts.ByteAt(raw, 0) == 45 {
+            sign = "-"
+        }
+    }
+    const lead = texts.Slice(raw, at, at + 2)
+    if lead == "0x" || lead == "0X" return .Err("refused")
+    const wholeEnd = decimalRun(raw, at)
+    var end = wholeEnd
+    if texts.ByteAt(raw, end) == 46 {
+        end = decimalRun(raw, wholeEnd + 1)
+    }
+    const whole = texts.Slice(raw, at, wholeEnd)
+    const fraction = texts.Slice(raw, wholeEnd + 1, end)
+    if whole == "" && fraction == "" return .Err("refused")
+    const exponent = exponentOf(raw, end) else {
+        return .Err("refused")
+    }
+    if end + text.ByteLen(exponent) != text.ByteLen(raw) return .Err("refused")
+    const number = sign + filled(whole) + "." + filled(fraction) + exponent
+    const real = parse.F64(number) else {
+        return .Err("refused")
+    }
+    .Ok(real)
+}
+
+fn filled(digits String) String {
+    if digits == "" return "0"
+    text.Copy(digits)
+}
+
+// Reads the exponent that starts at an offset, as written, or nothing
+// when none starts there.
+fn exponentOf(raw String, from u64) Result<String, String> {
+    if !oneOf("eE", texts.ByteAt(raw, from)) return .Ok("")
+    var digitsAt = from + 1
+    if oneOf("+-", texts.ByteAt(raw, digitsAt)) {
+        digitsAt += 1
+    }
+    const end = decimalRun(raw, digitsAt)
+    if end == digitsAt return .Err("refused")
+    .Ok(texts.Slice(raw, from, end))
+}
+
+fn hexAt(value String, from u64, count u64) Result<u64, String> {
+    if text.ByteLen(value) < from + count return .Err("refused")
+    var out u64 = 0
+    var index u64 = 0
+    while index < count {
+        const digit = digitValue(texts.ByteAt(value, from + index))
+        if digit >= 16 return .Err("refused")
+        out = out * 16 + digit
+        index += 1
+    }
+    .Ok(out)
+}
+
+fn codeText(code u64) String {
+    const surrogate = code >= 55296 && code <= 57343
+    if surrogate || code > 1114111 return texts.FromCode(65533)
+    texts.FromCode(code)
+}
+
+fn escapedRune(code u64) String {
+    if code == 97 return texts.FromCode(7)
+    if code == 98 return texts.FromCode(8)
+    if code == 102 return texts.FromCode(12)
+    if code == 110 return texts.FromCode(10)
+    if code == 114 return texts.FromCode(13)
+    if code == 116 return texts.FromCode(9)
+    if code == 10 return ""
+    codeText(code)
+}
+
+// Reads a quoted string token with its escapes, as godbus does.
+fn unquoted(raw String) Result<String, String> {
+    const content = texts.Slice(raw, 1, text.ByteLen(raw) - 1)
+    const size = text.ByteLen(content)
+    var out = ""
+    var index u64 = 0
+    while index < size {
+        const rune = texts.RuneAt(content, index)
+        index += rune.Width
+        if rune.Code != 92 {
+            out += texts.Slice(content, index - rune.Width, index)
+            continue
+        }
+        const escaped = texts.RuneAt(content, index)
+        index += escaped.Width
+        var digits u64 = 0
+        if escaped.Code == 117 {
+            digits = 4
+        }
+        if escaped.Code == 85 {
+            digits = 8
+        }
+        if escaped.Width == 0 {
+            out += texts.FromCode(65533)
+            continue
+        }
+        if digits == 0 {
+            out += escapedRune(escaped.Code)
+            continue
+        }
+        const code = hexAt(content, index, digits) else {
+            return .Err("refused")
+        }
+        out += codeText(code)
+        index += digits
+    }
+    .Ok(out)
+}
+
+fn escapedByte(code u64) u64 {
+    if code == 97 return 7
+    if code == 98 return 8
+    if code == 102 return 12
+    if code == 110 return 10
+    if code == 114 return 13
+    if code == 116 return 9
+    code
+}
+
+fn octalAt(value String, from u64) Result<u64, String> {
+    if text.ByteLen(value) < from + 3 return .Err("refused")
+    var out u64 = 0
+    var index u64 = 0
+    while index < 3 {
+        const digit = digitValue(texts.ByteAt(value, from + index))
+        if digit >= 8 return .Err("refused")
+        out = out * 8 + digit
+        index += 1
+    }
+    if out > 255 return .Err("refused")
+    .Ok(out)
+}
+
+// Reads a byte string token as godbus does, as its bytes in decimal with
+// the NUL godbus adds at the end.
+fn byteValues(raw String) Result<String, String> {
+    const content = texts.Slice(raw, 2, text.ByteLen(raw) - 1)
+    const size = text.ByteLen(content)
+    var out = ""
+    var index u64 = 0
+    while index < size {
+        var code = texts.ByteAt(content, index)
+        index += 1
+        if code == 92 {
+            const escape = texts.ByteAt(content, index)
+            index += 1
+            code = escapedByte(escape)
+            if escape == 120 {
+                const value = hexAt(content, index, 2) else {
+                    return .Err("refused")
+                }
+                code = value
+                index += 2
+            }
+            if escape == 48 {
+                const value = octalAt(content, index) else {
+                    return .Err("refused")
+                }
+                code = value
+                index += 3
+            }
+        }
+        out += format.U64(code) + " "
+    }
+    .Ok(out + "0")
+}

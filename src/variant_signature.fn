@@ -1,0 +1,174 @@
+package busservice
+
+import std.text
+import texts
+
+// Finds the character that closes the one at the start of a signature,
+// counting the ones opened on the way.
+fn closingAt(value String, left u64, right u64) Result<u64, String> {
+    var depth = 0
+    var index u64 = 0
+    while index < text.ByteLen(value) {
+        const code = texts.ByteAt(value, index)
+        if code == left {
+            depth += 1
+        }
+        if code == right {
+            depth -= 1
+        }
+        if depth == 0 return .Ok(index)
+        index += 1
+    }
+    .Err("refused")
+}
+
+fn tail(value String, from u64) String {
+    texts.Slice(value, from, text.ByteLen(value))
+}
+
+// Counts the lists, structs and dictionary entries a type sits in.
+struct nesting {
+    arrays u64
+    structs u64
+    entries u64
+
+    fn deep(self) bool {
+        self.arrays > 32 || self.structs > 32 || self.entries > 32
+    }
+
+    fn inList(self) nesting {
+        nesting {
+            arrays = self.arrays + 1
+            structs = self.structs
+            entries = self.entries
+        }
+    }
+
+    fn inStruct(self) nesting {
+        nesting {
+            arrays = self.arrays
+            structs = self.structs + 1
+            entries = self.entries
+        }
+    }
+
+    fn inEntry(self) nesting {
+        nesting {
+            arrays = self.arrays + 1
+            structs = self.structs
+            entries = self.entries + 1
+        }
+    }
+}
+
+fn top() nesting {
+    nesting { arrays = 0 structs = 0 entries = 0 }
+}
+
+// Reads one complete type from the start of a signature the way godbus
+// does and gives back what follows it.
+fn goSingle(value String, depth nesting) Result<String, String> {
+    if value == "" || depth.deep() return .Err("refused")
+    const code = texts.ByteAt(value, 0)
+    if oneOf("ybnqiuxtdsgovh", code) return .Ok(tail(value, 1))
+    if code == 40 return goStruct(value, depth)
+    if code != 97 return .Err("refused")
+    if texts.ByteAt(value, 1) != 123 {
+        return goSingle(tail(value, 1), depth.inList())
+    }
+    const found = closingAt(tail(value, 1), 123, 125) else {
+        return .Err("refused")
+    }
+    const close = found + 1
+    const inner = texts.Slice(value, 2, close)
+    if inner == "" return .Err("refused")
+    const key = goSingle(texts.Slice(inner, 0, 1), depth.inEntry()) else {
+        return .Err("refused")
+    }
+    const rest = goSingle(tail(inner, 1), depth.inEntry()) else {
+        return .Err("refused")
+    }
+    if rest != "" || key != "" return .Err("refused")
+    .Ok(tail(value, close + 1))
+}
+
+fn goStruct(value String, depth nesting) Result<String, String> {
+    const close = closingAt(value, 40, 41) else {
+        return .Err("refused")
+    }
+    var inside = texts.Slice(value, 1, close)
+    while inside != "" {
+        const rest = goSingle(inside, depth.inStruct()) else {
+            return .Err("refused")
+        }
+        inside = rest
+    }
+    .Ok(tail(value, close + 1))
+}
+
+// Reports whether godbus takes a text as a signature: any number of
+// complete types, none at all included.
+fn goSignature(value String) bool {
+    if text.ByteLen(value) > 255 return false
+    var rest = text.Copy(value)
+    while rest != "" {
+        const after = goSingle(rest, top()) else {
+            return false
+        }
+        rest = after
+    }
+    true
+}
+
+// Writes the signature of the Go value godbus builds for a type: every
+// struct becomes a list of variants, since it is made as one.
+fn goSig(value String) String {
+    var out = ""
+    var index u64 = 0
+    const size = text.ByteLen(value)
+    while index < size {
+        const code = texts.ByteAt(value, index)
+        if code != 40 {
+            out += texts.Slice(value, index, index + 1)
+            index += 1
+            continue
+        }
+        const found = closingAt(tail(value, index), 40, 41) else {
+            return out + tail(value, index)
+        }
+        out += "av"
+        index += found + 1
+    }
+    out
+}
+
+// Reports whether godbus can name the type of a value of a signature:
+// at most 32 nested lists and maps, and map keys it takes as such.
+fn goTypeValid(value String) bool {
+    if text.ByteLen(value) > 255 return false
+    const end = goTypeEnd(value, 0, 0) else {
+        return false
+    }
+    end == text.ByteLen(value)
+}
+
+fn goTypeEnd(value String, from u64, arrays u64) Result<u64, String> {
+    if arrays > 32 return .Err("refused")
+    const code = texts.ByteAt(value, from)
+    if code != 97 return .Ok(from + 1)
+    if texts.ByteAt(value, from + 1) != 123 {
+        return goTypeEnd(value, from + 1, arrays + 1)
+    }
+    const key = texts.ByteAt(value, from + 2)
+    if oneOf("bgv", key) || arrays + 1 > 32 return .Err("refused")
+    const end = goTypeEnd(value, from + 3, arrays + 1) else {
+        return .Err("refused")
+    }
+    .Ok(end + 1)
+}
+
+// Reports whether a signature names the type of a Go slice.
+fn sliceKind(value String) bool {
+    const code = texts.ByteAt(value, 0)
+    code == 40 || (code == 97 && texts.ByteAt(value, 1) != 123)
+}

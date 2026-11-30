@@ -1,0 +1,146 @@
+package busservice
+
+import dbus
+import std.format
+import std.fs
+import std.text
+import texts
+
+fn lines(path String) texts.List {
+    const content = fs.ReadTextSync(path, 4194304) else {
+        panic("cannot read " + path)
+    }
+    texts.Split(content, 10)
+}
+
+fn variantLine(signature String, number i32, value String) String {
+    const label = signature + " " + format.I32(number)
+    var wanted = text.Copy(signature)
+    if wanted == "-" {
+        wanted = ""
+    }
+    const read = ParseVariantText(value, wanted)
+    match read {
+        None: label + " error\n"
+        Some(shape): {
+            label + " ok " + shape.Signature + " " + shape.Printed() + "\n"
+        }
+    }
+}
+
+fn firstDifference(got texts.List, wanted texts.List) String {
+    var index = 0
+    while index < got.Len() && index < wanted.Len() {
+        if got.At(index) != wanted.At(index) {
+            return "got " + got.At(index) + " wanted " + wanted.At(index)
+        }
+        index += 1
+    }
+    "lengths differ"
+}
+
+test "text values read as godbus reads them" {
+    const values = lines("testdata/variant-texts.txt")
+    const signatures = lines("testdata/variant-signatures.txt")
+    const wanted = lines("testdata/variant-go.txt")
+    var got = texts.NewList()
+    var signature = 0
+    while signature + 1 < signatures.Len() {
+        var index = 0
+        while index + 1 < values.Len() {
+            var value = texts.Replace(values.At(index), "⏎", "\n")
+            value = texts.Replace(value, "⇥", "\t")
+            const line = variantLine(signatures.At(signature), index, value)
+            got.Append(texts.Slice(line, 0, text.ByteLen(line) - 1))
+            index += 1
+        }
+        signature += 1
+    }
+    got.Append("")
+    const difference = firstDifference(got, wanted)
+    if got.Len() != wanted.Len() || difference != "lengths differ" {
+        panic(difference)
+    }
+}
+
+test "a decoded value keeps its leaves and prints sorted" {
+    var shape = NewShape("a{sv}")
+    shape.Count(2)
+    shape.Text("b")
+    shape.Variant("i")
+    shape.Number(2)
+    shape.Text("a")
+    shape.Variant("s")
+    shape.Text("x\"")
+    expect(shape.Printed() == "{\"a\": <@s \"x\\\"\">, \"b\": <@i 2>}")
+    const created = dbus.NewEncoder()
+    match created {
+        None: panic("no encoder")
+        Some(encoder): {
+            var body = encoder
+            expect(shape.Encode(&body))
+            const done = body.Finish()
+            match done {
+                None: panic("no body")
+                Some(data): {
+                    var reader = dbus.NewDecoder($data, false)
+                    const read = DecodeShape(&reader, "a{sv}")
+                    match read {
+                        None: panic("not decoded")
+                        Some(back): expect(back.Same(shape))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn polkitReply(
+    call dbus.Message,
+    signature String,
+    authorized bool
+) own dbus.Message {
+    var reply = dbus.NewReturn(call)
+    const created = dbus.NewEncoder()
+    match created {
+        None: panic("no encoder")
+        Some(encoder): {
+            var body = encoder
+            body.BeginStruct()
+            body.Bool(authorized)
+            if signature == "(bba{ss})" {
+                body.Bool(false)
+                const details = body.BeginArray(8)
+                body.EndArray(details)
+            }
+            expect(reply.SetArguments(signature, $body))
+        }
+    }
+    reply
+}
+
+fn answered(reply dbus.Message) String {
+    const answer = PolkitAnswer(reply)
+    match answer {
+        None: "none"
+        Some(authorized): {
+            if authorized return "yes"
+            "no"
+        }
+    }
+}
+
+test "polkit is asked and answered without waiting on the bus" {
+    const question = PolkitQuestion(":1.7", "org.example.act", true)
+    match question {
+        None: panic("no question")
+        Some(call): {
+            expect(call.Member == "CheckAuthorization")
+            expect(call.Signature == "(sa{sv})sa{ss}us")
+            expect(answered(polkitReply(call, "(bba{ss})", true)) == "yes")
+            expect(answered(polkitReply(call, "(bba{ss})", false)) == "no")
+            expect(answered(polkitReply(call, "(b)", true)) == "none")
+            expect(answered(Failed(call, "boom")) == "none")
+        }
+    }
+}

@@ -1,0 +1,438 @@
+package busservice
+
+import std.format
+import std.parse
+import std.text
+import texts
+
+fn numberKinds() texts.List {
+    texts.Fields("y n q i u x t d")
+}
+
+fn stringKinds() texts.List {
+    texts.Fields("s g o")
+}
+
+fn single(value String) texts.List {
+    var list = texts.NewList()
+    list.Append(text.Copy(value))
+    list
+}
+
+fn copied(list texts.List) texts.List {
+    var out = texts.NewList()
+    var index = 0
+    while index < list.Len() {
+        out.Append(text.Copy(list.At(index)))
+        index += 1
+    }
+    out
+}
+
+fn arraysOf(set texts.List) texts.List {
+    var out = texts.NewList()
+    var index = 0
+    while index < set.Len() {
+        out.Append("a" + set.At(index))
+        index += 1
+    }
+    out
+}
+
+fn common(left texts.List, right texts.List) texts.List {
+    var out = texts.NewList()
+    var index = 0
+    while index < left.Len() {
+        if right.Contains(left.At(index)) {
+            out.Append(text.Copy(left.At(index)))
+        }
+        index += 1
+    }
+    out
+}
+
+fn idText(id i32) String {
+    format.I32(id)
+}
+
+fn idOf(value String) i32 {
+    const number = parse.I64(value) else {
+        return 0
+    }
+    const id = i32.From(number) else {
+        return 0
+    }
+    id
+}
+
+// Holds the nodes a GVariant text was read into, the way godbus reads it,
+// and turns them into a value of a signature.
+//
+// Each node has one byte of kind: n number, s string, b boolean, a list,
+// v variant, d dictionary, y byte string. Its raw text is the number or
+// boolean as written, the string as read, or the bytes as decimal numbers.
+// A list keeps the signatures it may still have; a dictionary keeps those
+// of its keys and those of its values.
+struct variantParser {
+    kinds String
+    values texts.List
+    index u64
+    count u64
+    nodeKinds String
+    raw texts.List
+    marks texts.List
+    members texts.List
+    sets texts.List
+    valueSets texts.List
+
+    fn take(&self) u64 {
+        if self.index >= self.count return self.count
+        self.index += 1
+        self.index - 1
+    }
+
+    fn backup(&self) void {
+        self.index -= 1
+    }
+
+    fn kindAt(self, at u64) String {
+        if at >= self.count return "E"
+        texts.Slice(self.kinds, at, at + 1)
+    }
+
+    fn add(
+        &self,
+        kind String,
+        raw String,
+        mark String,
+        members String,
+        sets String,
+        valueSets String
+    ) i32 {
+        self.nodeKinds += kind
+        self.raw.Append(text.Copy(raw))
+        self.marks.Append(text.Copy(mark))
+        self.members.Append(text.Copy(members))
+        self.sets.Append(text.Copy(sets))
+        self.valueSets.Append(text.Copy(valueSets))
+        self.raw.Len() - 1
+    }
+
+    fn kindOf(self, id i32) String {
+        const at = u64.From(id) else {
+            return ""
+        }
+        texts.Slice(self.nodeKinds, at, at + 1)
+    }
+
+    fn childrenOf(self, id i32) texts.List {
+        texts.Fields(self.members.At(id))
+    }
+
+    fn setAt(self, list texts.List, id i32) texts.List {
+        const value = list.At(id)
+        if value == "" return texts.NewList()
+        texts.Split(value, 10)
+    }
+
+    // Reads one value, after any type written before it.
+    fn node(&self, depth u64) Result<i32, String> {
+        if depth > 4096 return .Err("refused")
+        var mark = ""
+        while true {
+            const at = self.take()
+            const kind = self.kindAt(at)
+            if kind != "t" return self.nodeFor(kind, at, mark, depth)
+            if mark != "" return .Err("refused")
+            const written = self.values.At(i32Of(at))
+            if text.StartsWith(written, "@") {
+                mark = tail(written, 1)
+            } else {
+                mark = keywordSignature(written)
+            }
+        }
+        .Err("refused")
+    }
+
+    fn nodeFor(
+        &self,
+        kind String,
+        at u64,
+        mark String,
+        depth u64
+    ) Result<i32, String> {
+        if kind == "[" return self.list(mark, depth)
+        if kind == "<" return self.variant(mark, depth)
+        if kind == "{" return self.dictionary(mark, depth)
+        const written = self.values.At(i32Of(at))
+        if kind == "0" {
+            var probe = NewShape(mark)
+            const fits = mark == "" || numberLeaf(written, mark, &probe)
+            if !fits return .Err("refused")
+            return .Ok(self.add("n", written, mark, "", "", ""))
+        }
+        if kind == "b" {
+            if mark != "" && mark != "b" return .Err("refused")
+            return .Ok(self.add("b", written, "", "", "", ""))
+        }
+        self.quotedNode(kind, written, mark)
+    }
+
+    fn quotedNode(
+        &self,
+        kind String,
+        written String,
+        mark String
+    ) Result<i32, String> {
+        if kind == "q" {
+            const fits = mark == "" || stringKinds().Contains(mark)
+            if !fits return .Err("refused")
+            const read = unquoted(written) else {
+                return .Err("refused")
+            }
+            return .Ok(self.add("s", read, mark, "", "", ""))
+        }
+        if kind != "y" || (mark != "" && mark != "ay") return .Err("refused")
+        const read = byteValues(written) else {
+            return .Err("refused")
+        }
+        .Ok(self.add("y", read, "", "", "", ""))
+    }
+
+    fn list(&self, mark String, depth u64) Result<i32, String> {
+        var set = texts.NewList()
+        if mark != "" {
+            set = single(mark)
+        }
+        var members = ""
+        if self.kindAt(self.take()) == "]" {
+            return .Ok(self.add("a", "", "", "", texts.Join(set, "\n"), ""))
+        }
+        self.backup()
+        var reading = true
+        while reading {
+            if !self.valueAhead() return .Err("refused")
+            const child = self.node(depth + 1) else {
+                return .Err("refused")
+            }
+            const found = self.sigsOf(child)
+            if found.Len() > 0 {
+                const kept = narrowed(set, arraysOf(found)) else {
+                    return .Err("refused")
+                }
+                set = kept
+            }
+            members += idText(child) + " "
+            const after = self.kindAt(self.take())
+            if after != "," && after != "]" return .Err("refused")
+            reading = after == ","
+        }
+        .Ok(self.add("a", "", "", members, texts.Join(set, "\n"), ""))
+    }
+
+    // Reports whether a value may start here: neither the end of the text
+    // nor a token that could not be read.
+    fn valueAhead(&self) bool {
+        const kind = self.kindAt(self.take())
+        self.backup()
+        kind != "E" && kind != "!"
+    }
+
+    fn variant(&self, mark String, depth u64) Result<i32, String> {
+        const child = self.node(depth + 1) else {
+            return .Err("refused")
+        }
+        if self.kindAt(self.take()) != ">" return .Err("refused")
+        if mark != "" && mark != "v" return .Err("refused")
+        .Ok(self.add("v", "", "", idText(child), "", ""))
+    }
+
+    fn dictionary(&self, mark String, depth u64) Result<i32, String> {
+        var keys = texts.NewList()
+        var values = texts.NewList()
+        if mark != "" {
+            const size = text.ByteLen(mark)
+            if size < 5 return .Err("refused")
+            keys = single(texts.Slice(mark, 2, 3))
+            values = single(texts.Slice(mark, 3, size - 1))
+        }
+        var members = ""
+        if self.kindAt(self.take()) == "}" {
+            return .Ok(self.entries(members, keys, values))
+        }
+        self.backup()
+        var reading = true
+        while reading {
+            if !self.valueAhead() return .Err("refused")
+            const key = self.node(depth + 1) else {
+                return .Err("refused")
+            }
+            const keyed = narrowed(keys, self.sigsOf(key)) else {
+                return .Err("refused")
+            }
+            keys = keyed
+            const colon = self.kindAt(self.take())
+            if colon != ":" || !self.valueAhead() return .Err("refused")
+            const value = self.node(depth + 1) else {
+                return .Err("refused")
+            }
+            const valued = narrowed(values, self.sigsOf(value)) else {
+                return .Err("refused")
+            }
+            values = valued
+            members += idText(key) + " " + idText(value) + " "
+            const after = self.kindAt(self.take())
+            if after != "," && after != "}" return .Err("refused")
+            reading = after == ","
+        }
+        .Ok(self.entries(members, keys, values))
+    }
+
+    fn entries(&self, members String, keys texts.List, values texts.List) i32 {
+        const keySets = texts.Join(keys, "\n")
+        self.add("d", "", "", members, keySets, texts.Join(values, "\n"))
+    }
+
+    // Lists the signatures a node may still have.
+    fn sigsOf(self, id i32) texts.List {
+        const kind = self.kindOf(id)
+        if kind == "a" return self.setAt(self.sets, id)
+        if kind == "d" {
+            const keys = self.setAt(self.sets, id)
+            return entrySigs(keys, self.setAt(self.valueSets, id))
+        }
+        leafSigs(kind, self.marks.At(id), self.raw.At(id))
+    }
+
+    // Works out the signature of a node that does not say it, the way
+    // godbus guesses it.
+    fn infer(self, id i32) Result<String, String> {
+        const found = self.sigsOf(id)
+        if found.Len() == 1 return .Ok(text.Copy(found.At(0)))
+        const kind = self.kindOf(id)
+        if kind == "n" && isReal(self.raw.At(id)) return .Ok("d")
+        if kind == "n" return .Ok("i")
+        if kind == "s" return .Ok("s")
+        if kind == "a" return self.inferList(id)
+        if kind == "d" return self.inferEntries(id)
+        .Ok(text.Copy(found.At(0)))
+    }
+
+    fn inferList(self, id i32) Result<String, String> {
+        const children = self.childrenOf(id)
+        var index = 0
+        while index < children.Len() {
+            const child = idOf(children.At(index))
+            index += 1
+            const found = self.infer(child) else {
+                continue
+            }
+            return .Ok("a" + found)
+        }
+        .Err("refused")
+    }
+
+    fn inferEntries(self, id i32) Result<String, String> {
+        const children = self.childrenOf(id)
+        var index = 0
+        while index + 1 < children.Len() {
+            const key = idOf(children.At(index))
+            const value = idOf(children.At(index + 1))
+            index += 2
+            const keyed = self.infer(key) else {
+                continue
+            }
+            const valued = self.infer(value) else {
+                continue
+            }
+            return .Ok("a{" + keyed + valued + "}")
+        }
+        .Err("refused")
+    }
+}
+
+fn i32Of(at u64) i32 {
+    const id = i32.From(at) else {
+        return 0
+    }
+    id
+}
+
+// Narrows the signatures a part of a dictionary may have by those of one
+// more of its values; nothing when none is left.
+fn narrowed(known texts.List, found texts.List) Result<texts.List, String> {
+    if found.Len() == 0 return .Ok(copied(known))
+    if known.Len() == 0 return .Ok(copied(found))
+    const kept = common(found, known)
+    if kept.Len() == 0 return .Err("refused")
+    .Ok(kept)
+}
+
+fn leafSigs(kind String, mark String, raw String) texts.List {
+    if (kind == "n" || kind == "s") && mark != "" return single(mark)
+    if kind == "n" && isReal(raw) return single("d")
+    if kind == "n" return numberKinds()
+    if kind == "s" return stringKinds()
+    if kind == "y" return single("ay")
+    single(kind)
+}
+
+// Lists the dictionary signatures of every key and value signature.
+fn entrySigs(keys texts.List, values texts.List) texts.List {
+    var out = texts.NewList()
+    var key = 0
+    while key < keys.Len() {
+        var value = 0
+        while value < values.Len() {
+            out.Append("a{" + keys.At(key) + values.At(value) + "}")
+            value += 1
+        }
+        key += 1
+    }
+    out
+}
+
+fn isReal(raw String) bool {
+    text.Contains(raw, ".") || text.Contains(raw, "e")
+}
+
+// Reads a value written as GVariant text the way godbus.ParseVariant does,
+// as a value of the given signature, or of the one the text implies when
+// that is empty. Nothing comes back for a text godbus refuses, for one
+// that would make godbus panic, and for one with a digit outside ASCII
+// standing outside quotes, which godbus never finishes reading. Values
+// nested more than 4096 deep are refused as well.
+//
+// A struct read from an empty list takes the signature of the Go value
+// godbus builds for it: "(bas)" read from "[]" gives an empty "av".
+fn ParseVariantText(value String, signature String) Option<Shape> {
+    if !numbersQuoted(value) return .None
+    if signature != "" && !goSignature(signature) return .None
+    const lexer = lexVariant(value)
+    var parser = variantParser {
+        kinds = text.Copy(lexer.kinds)
+        values = copied(lexer.values)
+        index = 0
+        count = text.ByteLen(lexer.kinds)
+        nodeKinds = ""
+        raw = texts.NewList()
+        marks = texts.NewList()
+        members = texts.NewList()
+        sets = texts.NewList()
+        valueSets = texts.NewList()
+    }
+    const root = parser.node(0) else {
+        return .None
+    }
+    var wanted = text.Copy(signature)
+    if wanted == "" {
+        const guessed = parser.infer(root) else {
+            return .None
+        }
+        wanted = guessed
+    }
+    var shape = NewShape(goSig(wanted))
+    if !parser.value(root, wanted, &shape) return .None
+    if !goTypeValid(shape.Signature) return .None
+    .Some(shape)
+}

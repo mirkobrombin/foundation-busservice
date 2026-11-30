@@ -1,0 +1,267 @@
+package busservice
+
+import dbus
+import std.parse
+import std.text
+import texts
+
+methods Shape {
+    // Adds the leaves of another value after the ones already there.
+    fn append(&self, other Shape) void {
+        self.leaves += other.leaves
+    }
+
+    // Writes the value as text, the way godbus prints a variant: the
+    // entries of a dictionary sorted, so that two values that hold the
+    // same are written the same.
+    fn Printed(self) String {
+        var reader = leafReader {
+            leaves = text.Copy(self.leaves)
+            position = 0
+            failed = false
+            canonical = false
+        }
+        const written = printKinds(self.Signature, &reader, 0)
+        if reader.failed return ""
+        written
+    }
+
+    // Reports whether another value holds the same as this one, whatever
+    // the order of its dictionary entries.
+    fn Equivalent(self, other Shape) bool {
+        self.Signature == other.Signature && self.Printed() == other.Printed()
+    }
+}
+
+// Reads one value of a signature from a message body. Nothing comes back
+// when the body does not hold such a value.
+fn DecodeShape(&reader dbus.Decoder, signature String) Option<Shape> {
+    if !dbus.ValidSignature(signature) return .None
+    var shape = NewShape(signature)
+    if !decodeKinds(&reader, signature, &shape, 0) return .None
+    if reader.Failed() return .None
+    .Some(shape)
+}
+
+fn decodeKinds(
+    &reader dbus.Decoder,
+    signature String,
+    &shape Shape,
+    depth u64
+) bool {
+    var cursor = dbus.NewSignatureCursor(signature)
+    while !cursor.Done() {
+        const kind = cursor.Single()
+        if kind == "" return false
+        if !decodeKind(&reader, kind, &shape, depth) return false
+    }
+    true
+}
+
+fn decodeKind(&reader dbus.Decoder, kind String, &shape Shape, depth u64) bool {
+    if depth > 64 || reader.Failed() return false
+    const code = text.ByteAt(kind, 0) else {
+        return false
+    }
+    if code == 97 return decodeArray(&reader, kind, &shape, depth)
+    if code == 40 || code == 123 {
+        reader.BeginStruct()
+        return decodeKinds(&reader, inner(kind), &shape, depth + 1)
+    }
+    if code == 118 {
+        const held = reader.Signature()
+        if reader.Failed() || !dbus.ValidSignature(held) return false
+        var whole = dbus.NewSignatureCursor(held)
+        if whole.Single() != held return false
+        shape.Variant(held)
+        return decodeKinds(&reader, held, &shape, depth + 1)
+    }
+    decodeLeaf(&reader, code, &shape)
+    !reader.Failed()
+}
+
+fn decodeArray(
+    &reader dbus.Decoder,
+    kind String,
+    &shape Shape,
+    depth u64
+) bool {
+    const item = text.Slice(kind, 1, text.ByteLen(kind)) else {
+        return false
+    }
+    const end = reader.BeginArray(dbus.AlignmentOf(item))
+    var items = NewShape(item)
+    var count = 0
+    while reader.More(end) {
+        if !decodeKind(&reader, item, &items, depth + 1) return false
+        count += 1
+    }
+    if reader.Failed() || reader.Position() != end return false
+    shape.Count(count)
+    shape.append(items)
+    true
+}
+
+fn decodeLeaf(&reader dbus.Decoder, code u64, &shape Shape) void {
+    if code == 115 || code == 111 {
+        shape.Text(reader.String())
+        return
+    }
+    if code == 103 {
+        shape.Text(reader.Signature())
+        return
+    }
+    if code == 98 {
+        shape.Flag(reader.Bool())
+        return
+    }
+    if code == 100 {
+        shape.Real(reader.Double())
+        return
+    }
+    if code == 116 {
+        shape.Long(reader.Uint64())
+        return
+    }
+    if code == 120 {
+        shape.Number(reader.Int64())
+        return
+    }
+    decodeNarrow(&reader, code, &shape)
+}
+
+fn decodeNarrow(&reader dbus.Decoder, code u64, &shape Shape) void {
+    if code == 117 || code == 104 {
+        shape.Number(i64.From(reader.Uint32()))
+        return
+    }
+    if code == 105 {
+        shape.Number(i64.From(reader.Int32()))
+        return
+    }
+    if code == 113 {
+        shape.Number(i64.From(reader.Uint16()))
+        return
+    }
+    if code == 110 {
+        shape.Number(i64.From(reader.Int16()))
+        return
+    }
+    shape.Number(i64.From(reader.Byte()))
+}
+
+fn printKinds(signature String, &reader leafReader, depth u64) String {
+    var cursor = dbus.NewSignatureCursor(signature)
+    var out = ""
+    while !cursor.Done() && !reader.failed {
+        const kind = cursor.Single()
+        if kind == "" {
+            reader.failed = true
+            return ""
+        }
+        out += printKind(kind, &reader, depth)
+    }
+    out
+}
+
+fn printKind(kind String, &reader leafReader, depth u64) String {
+    if depth > 64 {
+        reader.failed = true
+        return ""
+    }
+    const code = text.ByteAt(kind, 0) else {
+        reader.failed = true
+        return ""
+    }
+    if code == 97 return printArray(kind, &reader, depth)
+    if code == 40 return "(" + printMembers(inner(kind), &reader, depth) + ")"
+    if code == 118 {
+        const held = reader.next()
+        return "<@" + held + " " + printKinds(held, &reader, depth + 1) + ">"
+    }
+    const leaf = reader.next()
+    if code == 115 || code == 111 || code == 103 return quoted(leaf)
+    if code == 100 && reader.canonical && leaf == "-0" return "0"
+    leaf
+}
+
+fn printMembers(signature String, &reader leafReader, depth u64) String {
+    var cursor = dbus.NewSignatureCursor(signature)
+    var out = ""
+    while !cursor.Done() && !reader.failed {
+        out += printKind(cursor.Single(), &reader, depth + 1) + ","
+        if !cursor.Done() {
+            out += " "
+        }
+    }
+    out
+}
+
+fn printArray(kind String, &reader leafReader, depth u64) String {
+    const item = text.Slice(kind, 1, text.ByteLen(kind)) else {
+        reader.failed = true
+        return ""
+    }
+    const number = parse.I64(reader.next()) else {
+        reader.failed = true
+        return ""
+    }
+    const count = i32.From(number) else {
+        reader.failed = true
+        return ""
+    }
+    var left = count
+    const dictionary = text.StartsWith(item, "{")
+    var entries = texts.NewList()
+    var keys = texts.NewList()
+    while left > 0 && !reader.failed {
+        left -= 1
+        if !dictionary {
+            entries.Append(printKind(item, &reader, depth + 1))
+            continue
+        }
+        var cursor = dbus.NewSignatureCursor(inner(item))
+        const key = printKind(cursor.Single(), &reader, depth + 1)
+        const value = printKind(cursor.Single(), &reader, depth + 1)
+        const known = keys.Find(key)
+        if known >= 0 {
+            entries = entries.WithoutAt(known)
+            keys = keys.WithoutAt(known)
+        }
+        keys.Append(text.Copy(key))
+        entries.Append(key + ": " + value)
+    }
+    if !dictionary return "[" + texts.Join(entries, ", ") + "]"
+    "{" + texts.Join(entries.Sorted(), ", ") + "}"
+}
+
+// Writes a text between double quotes with its quotes, backslashes and
+// control characters escaped.
+fn quoted(value String) String {
+    var out = "\""
+    var index u64 = 0
+    const size = text.ByteLen(value)
+    while index < size {
+        const rune = texts.RuneAt(value, index)
+        const piece = texts.Slice(value, index, index + rune.Width)
+        index += rune.Width
+        const code = rune.Code
+        if code == 34 || code == 92 {
+            out += "\\" + piece
+            continue
+        }
+        if code < 32 || code == 127 {
+            out += "\\x" + hexByte(code)
+            continue
+        }
+        out += piece
+    }
+    out + "\""
+}
+
+fn hexByte(code u64) String {
+    const digits = "0123456789abcdef"
+    const high = code / 16
+    const low = code % 16
+    texts.Slice(digits, high, high + 1) + texts.Slice(digits, low, low + 1)
+}

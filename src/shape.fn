@@ -74,6 +74,7 @@ struct Shape {
             leaves = text.Copy(self.leaves)
             position = 0
             failed = false
+            canonical = false
         }
         encodeKinds(&body, self.Signature, &reader, 0)
         !reader.failed && reader.position == text.ByteLen(self.leaves)
@@ -89,6 +90,8 @@ struct leafReader {
     leaves String
     position u64
     failed bool
+    // Writes a negative zero as zero, the way Go compares numbers.
+    canonical bool
 
     fn next(&self) String {
         const size = text.ByteLen(self.leaves)

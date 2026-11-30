@@ -12,7 +12,9 @@ for the wire protocol and on `linux` for the socket.
   it, and `ChildNodes` the one of a path above several objects.
 - `Values` holds properties; `ValueReply`, `ValuesReply` and `ChangedSignal` send them.
 - `Shape` builds a value of any D-Bus type from its signature, for a property (`Values.Shaped`),
-  a reply (`ShapedReply`) or a signal (`ShapedSignal`).
+  a reply (`ShapedReply`) or a signal (`ShapedSignal`). `DecodeShape` reads one out of a
+  message, `ParseVariantText` out of GVariant text the way godbus `ParseVariant` reads it, and
+  `Shape.Printed` writes one with its dictionary entries sorted.
 - `Bus.SendWith` and `Bus.AnswerWith` send a file descriptor along with a message, and
   `Bus.TakeDescriptor` takes the one that came with a message.
 - `Bus.Subscribe` asks for signals; `Bus.Watch` and `Bus.Idle` let one loop wait for messages,
@@ -25,7 +27,8 @@ for the wire protocol and on `linux` for the socket.
 - `TextReply`, `UnknownMethod`, `UnknownInterface`, `InvalidArguments`, `Failed`, `Refused`,
   `Denied` and `PeerReply` build the usual replies.
 - `Authority` decides who may change the system: root, then polkit when it is there, then the
-  members of the administrator groups.
+  members of the administrator groups. `PolkitQuestion` and `PolkitAnswer` ask polkit without
+  waiting, so a service keeps serving while polkit waits for the user.
 
 ## Use
 
