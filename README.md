@@ -13,7 +13,8 @@ for the wire protocol and on `linux` for the socket.
 - `Values` holds properties; `ValueReply`, `ValuesReply` and `ChangedSignal` send them.
 - `Shape` builds a value of any D-Bus type from its signature, for a property (`Values.Shaped`),
   a reply (`ShapedReply`) or a signal (`ShapedSignal`). `DecodeShape` reads one out of a
-  message, `ParseVariantText` out of GVariant text the way godbus `ParseVariant` reads it, and
+  message, `ParseVariantText` out of GVariant text the way godbus `ParseVariant` reads it
+  (`GoSignature` tells the signatures godbus takes), and
   `Shape.Printed` writes one with its dictionary entries sorted.
 - `Bus.SendWith` and `Bus.AnswerWith` send a file descriptor along with a message, and
   `Bus.TakeDescriptor` takes the one that came with a message.

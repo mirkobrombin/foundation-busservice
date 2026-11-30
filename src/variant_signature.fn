@@ -172,3 +172,9 @@ fn sliceKind(value String) bool {
     const code = texts.ByteAt(value, 0)
     code == 40 || (code == 97 && texts.ByteAt(value, 1) != 123)
 }
+
+// Reports whether godbus's ParseSignature takes a text: any number of
+// complete types, none at all included, in at most 255 bytes.
+fn GoSignature(value String) bool {
+    goSignature(value)
+}

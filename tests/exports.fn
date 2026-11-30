@@ -97,3 +97,9 @@ test "error replies are worded as godbus words them" {
     bare.Body = bytes.FromText("")
     expect(ErrorText(bare) == "x.y.Error.Bare")
 }
+
+test "signatures are taken as godbus takes them" {
+    expect(GoSignature("") && GoSignature("s") && GoSignature("ss"))
+    expect(GoSignature("a{sv}") && GoSignature("(bas)"))
+    expect(!GoSignature("a") && !GoSignature("(") && !GoSignature("z"))
+}
