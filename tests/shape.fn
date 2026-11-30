@@ -123,3 +123,47 @@ test "two sets tell which values differ" {
     expect(reader.String() == "a:b")
     expect(!reader.More(end))
 }
+
+test "the value a property is set to is read with its kind" {
+    var call = dbus.NewMethodCall(
+        "org.example.Service",
+        "/org/example",
+        "org.freedesktop.DBus.Properties",
+        "Set"
+    )
+    const created = dbus.NewEncoder()
+    match created {
+        None: fail("no encoder")
+        Some(encoder): {
+            var body = encoder
+            body.String("org.example.Thing")
+            body.String("Mode")
+            body.Variant("s")
+            body.String("quiet")
+            expect(call.SetArguments("ssv", $body))
+        }
+    }
+    const written = ReadWritten(call)
+    expect(written.Valid && written.Kind == "s" && written.Text == "quiet")
+    var flagged = dbus.NewMethodCall(
+        "org.example.Service",
+        "/org/example",
+        "org.freedesktop.DBus.Properties",
+        "Set"
+    )
+    const again = dbus.NewEncoder()
+    match again {
+        None: fail("no encoder")
+        Some(encoder): {
+            var body = encoder
+            body.String("org.example.Thing")
+            body.String("On")
+            body.Variant("b")
+            body.Bool(true)
+            expect(flagged.SetArguments("ssv", $body))
+        }
+    }
+    const flag = ReadWritten(flagged)
+    expect(flag.Valid && flag.Kind == "b" && flag.Text == "true")
+    expect(!ReadWritten(dbus.NewMethodCall("a.b", "/a", "a.b", "Set")).Valid)
+}

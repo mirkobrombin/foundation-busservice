@@ -447,7 +447,8 @@ fn ReadWritten(call dbus.Message) Written {
         None: written
         Some(decoder): {
             var reader = decoder
-            reader.Skip("ss")
+            reader.Skip("s")
+            reader.Skip("s")
             written.Kind = reader.Signature()
             written.Text = writtenText(&reader, written.Kind)
             written.Valid = !reader.Failed()
