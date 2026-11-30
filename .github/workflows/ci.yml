@@ -41,6 +41,13 @@ jobs:
           foundationc build foundation-build -o "$RUNNER_TEMP/foundation"
           rm -rf foundation-build
 
+      - name: Start a test bus
+        run: |
+          bus="$RUNNER_TEMP/bus.sock"
+          dbus-daemon --session --fork --address="unix:path=$bus"
+          echo "BUS=$bus" >> "$GITHUB_ENV"
+          echo "DBUS_SYSTEM_BUS_ADDRESS=unix:path=$bus" >> "$GITHUB_ENV"
+
       - name: Verify source
         run: |
           "$RUNNER_TEMP/foundation" check .
