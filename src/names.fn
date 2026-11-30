@@ -102,6 +102,20 @@ methods Bus {
         }
     }
 
+    // Returns the process behind a connection, as the bus knows it.
+    fn ConnectionProcess(&self, name String) Result<u32, Error> {
+        const made = textCall("GetConnectionUnixProcessID", name)
+        match made {
+            None: .Err(.Invalid)
+            Some(call): {
+                const reply = self.Call($call) else error {
+                    return .Err(error)
+                }
+                unsignedOf(reply)
+            }
+        }
+    }
+
     // Reports whether a well-known name has an owner right now.
     fn NameHasOwner(&self, name String) bool {
         const made = textCall("NameHasOwner", name)

@@ -139,6 +139,15 @@ test "a connection says hello, owns a name and asks about names" {
         panic("cannot ask who owns the connection")
     }
     expect(user == linux.User())
+    const process = bus.ConnectionProcess(bus.Name) else {
+        panic("cannot ask which process owns the connection")
+    }
+    expect(process == linux.Process())
+    const nobody = bus.ConnectionProcess(":9.999")
+    match nobody {
+        Ok(found): panic("nobody has that name")
+        Err(error): {}
+    }
     const stranger = bus.ConnectionUser(":9.999")
     match stranger {
         Ok(found): panic("nobody has that name")
