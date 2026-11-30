@@ -1,0 +1,150 @@
+package busservice
+
+import dbus
+import std.text
+
+// Tells where a call to an object goes.
+enum Route {
+    // The call is for the Peer interface every connection answers.
+    Peer
+    // The call asks for the description of the object or of a path above
+    // it.
+    Introspect
+    // The call reads or writes the properties of the object.
+    Properties
+    // The call is for a method of the object's own interface.
+    Method
+    // The object has no such method.
+    NoMethod
+    // The object has no such interface.
+    NoInterface
+}
+
+// One object a service exports: where it is, which interface is its own
+// and which methods that interface has.
+struct Object {
+    // Holds the path of the object.
+    Path String
+    // Names the object's own interface.
+    Interface String
+    // Lists the methods of that interface, with a space between them.
+    Methods String
+
+    fn offers(self, member String) bool {
+        if member == "" return false
+        const found = text.Find(" " + self.Methods + " ", " " + member + " ")
+        match found {
+            None: false
+            Some(index): true
+        }
+    }
+
+    fn bare(self, call dbus.Message) Route {
+        const member = text.Copy(call.Member)
+        if member == "Introspect" return .Introspect
+        if member == "Ping" || member == "GetMachineId" return .Peer
+        if call.Path != self.Path return .NoMethod
+        if self.offers(member) return .Method
+        if member == "Get" || member == "GetAll" || member == "Set" {
+            return .Properties
+        }
+        .NoMethod
+    }
+
+    // Tells where a call goes. A call that names no interface is matched
+    // by its method alone, the standard interfaces first.
+    fn Route(self, call dbus.Message) Route {
+        const interface = text.Copy(call.Interface)
+        if interface == "org.freedesktop.DBus.Peer" return .Peer
+        if interface == "org.freedesktop.DBus.Introspectable" {
+            return .Introspect
+        }
+        if interface == "" return self.bare(call)
+        const here = call.Path == self.Path
+        if here && interface == "org.freedesktop.DBus.Properties" {
+            return .Properties
+        }
+        if !here || interface != self.Interface return .NoInterface
+        if self.offers(call.Member) return .Method
+        .NoMethod
+    }
+
+    // Answers a call for the description of the object, given the
+    // description of the object itself.
+    fn Described(self, call dbus.Message, description String) own dbus.Message {
+        if call.Member != "Introspect" return UnknownMethod(call)
+        if call.Path == self.Path return TextReply(call, description)
+        TextReply(call, ParentNode(call.Path, self.Path))
+    }
+
+    // Answers a call to the Properties interface of an object whose
+    // properties can only be read, given their values.
+    fn ReadOnly(self, call dbus.Message, values Values) own dbus.Message {
+        const member = text.Copy(call.Member)
+        const known = member == "Get" || member == "GetAll" || member == "Set"
+        if !known return UnknownMethod(call)
+        const request = ReadPropertyRequest(call)
+        if !request.Valid return InvalidArguments(call)
+        const name = text.Copy(request.Name)
+        const wanted = text.Copy(request.Interface)
+        if member == "Set" return refusal(call, "PropertyReadOnly", name)
+        if wanted != self.Interface {
+            return refusal(call, "UnknownInterface", wanted)
+        }
+        if member == "GetAll" return ValuesReply(call, values)
+        const found = ValueReply(call, values, name)
+        match found {
+            Some(reply): reply
+            None: refusal(call, "UnknownProperty", name)
+        }
+    }
+
+    // Creates the signal that tells some properties of the object
+    // changed. `names` lists them with a space between them.
+    fn Changed(self, values Values, names String) own dbus.Message {
+        ChangedSignal(self.Path, self.Interface, values.Only(names))
+    }
+}
+
+// Creates a standard error whose text is only the name of what is wrong.
+fn refusal(
+    call dbus.Message,
+    error String,
+    detail String
+) own dbus.Message {
+    dbus.NewFailure(call, "org.freedesktop.DBus.Error." + error, detail)
+}
+
+methods Bus {
+    // Sends the answer to a call, unless the caller asked for none. A
+    // caller that went away is not an error.
+    fn Answer(&self, call dbus.Message, $reply own dbus.Message) void {
+        if call.NoReply return
+        // A caller that went away needs no answer.
+        discard self.Send($reply)
+    }
+
+    // Sends a signal. Nobody may be listening.
+    fn Announce(&self, $signal own dbus.Message) void {
+        // A signal nobody receives is not an error.
+        discard self.Send($signal)
+    }
+}
+
+methods Authority {
+    // Reports whether the sender of a call may do what it asks for.
+    fn Allows(
+        self,
+        &bus Bus,
+        call dbus.Message,
+        permission String,
+        interactive bool
+    ) bool {
+        const verdict = self.Check(&bus, call.Sender, permission, interactive)
+        match verdict {
+            Allowed: true
+            Denied: false
+            Unknown: false
+        }
+    }
+}

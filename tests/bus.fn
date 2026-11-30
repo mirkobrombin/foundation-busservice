@@ -283,3 +283,51 @@ test "a call waits for its own answer and keeps what else arrives" {
     server.Close()
     client.Close()
 }
+
+fn thing() Object {
+    Object {
+        Path = "/org/example/Thing"
+        Interface = "org.example.Thing"
+        Methods = "Set Describe"
+    }
+}
+
+fn callTo(path String, interface String, member String) own dbus.Message {
+    dbus.NewMethodCall("org.example", path, interface, member)
+}
+
+fn routeName(route Route) String {
+    match route {
+        Peer: "peer"
+        Introspect: "introspect"
+        Properties: "properties"
+        Method: "method"
+        NoMethod: "no-method"
+        NoInterface: "no-interface"
+    }
+}
+
+fn routed(path String, interface String, member String) String {
+    routeName(thing().Route(callTo(path, interface, member)))
+}
+
+test "a call is routed to the interface it names or to its method" {
+    const here = "/org/example/Thing"
+    const props = "org.freedesktop.DBus.Properties"
+    expect(routed(here, "org.example.Thing", "Set") == "method")
+    expect(routed(here, "org.example.Thing", "Nope") == "no-method")
+    expect(routed(here, "org.example.Other", "Set") == "no-interface")
+    expect(routed("/other", "org.example.Thing", "Set") == "no-interface")
+    expect(routed(here, props, "GetAll") == "properties")
+    expect(routed(here, props, "Nope") == "properties")
+    expect(routed("/other", props, "GetAll") == "no-interface")
+    expect(routed("/x", "org.freedesktop.DBus.Peer", "Ping") == "peer")
+    const describing = "org.freedesktop.DBus.Introspectable"
+    expect(routed("/", describing, "Introspect") == "introspect")
+    expect(routed(here, "", "Describe") == "method")
+    expect(routed(here, "", "Get") == "properties")
+    expect(routed(here, "", "Ping") == "peer")
+    expect(routed("/other", "", "Set") == "no-method")
+    expect(routed("/other", "", "Introspect") == "introspect")
+    expect(routed(here, "", "Nope") == "no-method")
+}

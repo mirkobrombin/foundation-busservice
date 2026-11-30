@@ -11,6 +11,9 @@ for the wire protocol and on `linux` for the socket.
 - `Introspection` writes the description of an object, and `ParentNode` the one of a path above
   it.
 - `Values` holds properties; `ValueReply`, `ValuesReply` and `ChangedSignal` send them.
+- `Object` tells where a call goes (`Route`), describes itself and the paths above it
+  (`Described`) and answers for read-only properties (`ReadOnly`). `Bus.Answer` and
+  `Bus.Announce` send what comes of it.
 - `TextReply`, `UnknownMethod`, `UnknownInterface`, `InvalidArguments`, `Failed`, `Refused`,
   `Denied` and `PeerReply` build the usual replies.
 - `Authority` decides who may change the system: root, then polkit when it is there, then the
