@@ -1,0 +1,57 @@
+# busservice
+
+D-Bus services for Foundation programs that run on one thread. It builds on the `dbus` package
+for the wire protocol and on `linux` for the socket.
+
+- `Connect` opens a bus socket, authenticates and says `Hello`. `Bus.Call` waits for the answer
+  to a call and keeps what else arrives; `Bus.AwaitCall` waits for the next method call and
+  returns nothing when the service is asked to end.
+- `RequestName`, `ConnectionUser`, `NameHasOwner` and `Activatable` cover the bus calls a service
+  makes.
+- `Introspection` writes the description of an object, and `ParentNode` the one of a path above
+  it.
+- `Values` holds properties; `ValueReply`, `ValuesReply` and `ChangedSignal` send them.
+- `TextReply`, `UnknownMethod`, `UnknownInterface`, `InvalidArguments`, `Failed`, `Refused`,
+  `Denied` and `PeerReply` build the usual replies.
+- `Authority` decides who may change the system: root, then polkit when it is there, then the
+  members of the administrator groups.
+
+## Use
+
+```
+dependency busservice ^0.1.0 registry foundation
+dependency dbus ^0.1.0 registry foundation
+```
+
+```foundation
+import busservice
+import dbus
+
+fn serve() i32 {
+    const opened = busservice.Connect("/run/dbus/system_bus_socket")
+    var bus = match opened {
+        Ok(found): found
+        Err(error): {
+            return 1
+        }
+    }
+    if !bus.HoldTermination() return 1
+    while true {
+        const arrived = bus.AwaitCall()
+        match arrived {
+            None: {
+                return 0
+            }
+            Some(call): {
+                // A caller that went away needs no answer.
+                discard bus.Send(busservice.UnknownMethod(call))
+            }
+        }
+    }
+    0
+}
+```
+
+## License
+
+MIT OR Apache-2.0.

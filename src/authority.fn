@@ -1,0 +1,261 @@
+package busservice
+
+import dbus
+import std.fs
+import std.text
+
+// Tells whether a caller may do what it asked for.
+enum Verdict {
+    // The caller may.
+    Allowed
+    // The caller may not.
+    Denied
+    // The bus could not tell who the caller is.
+    Unknown
+}
+
+// Decides who may change the system: root always, then whoever polkit
+// authorizes when polkit is there, and otherwise the members of the
+// administrator groups.
+struct Authority {
+    // Lists the administrator groups, with a space between them.
+    AdminGroups String
+    // Names the account file, `/etc/passwd` on a running system.
+    Passwd String
+    // Names the group file, `/etc/group` on a running system.
+    Group String
+
+    // Decides for the sender of a call. `permission` names the polkit action;
+    // `interactive` lets polkit ask the user for a password.
+    fn Check(
+        self,
+        &bus Bus,
+        sender String,
+        permission String,
+        interactive bool
+    ) Verdict {
+        const user = bus.ConnectionUser(sender) else {
+            return .Unknown
+        }
+        if user == 0 return .Allowed
+        const known = bus.NameHasOwner(polkitName()) ||
+            bus.Activatable(polkitName())
+        if known {
+            const answer = askPolkit(&bus, sender, permission, interactive)
+            match answer {
+                Some(authorized): {
+                    if authorized return .Allowed
+                    return .Denied
+                }
+                None: {}
+            }
+        }
+        if self.IsAdmin(user) return .Allowed
+        .Denied
+    }
+
+    // Reports whether a user belongs to an administrator group.
+    fn IsAdmin(self, user u32) bool {
+        const accounts = fs.ReadTextSync(self.Passwd, 4194304) else {
+            return false
+        }
+        const account = lineWhere(accounts, 2, numberText(user))
+        if account == "" return false
+        const name = colonField(account, 0)
+        const primary = colonField(account, 3)
+        const groups = fs.ReadTextSync(self.Group, 4194304) else {
+            return false
+        }
+        const size = text.ByteLen(groups)
+        var start u64 = 0
+        var index u64 = 0
+        while index <= size {
+            var ends = index == size
+            if !ends {
+                const code = text.ByteAt(groups, index) else {
+                    return false
+                }
+                ends = code == 10
+            }
+            if ends {
+                const line = text.Slice(groups, start, index) else {
+                    return false
+                }
+                const member = colonField(line, 2) == primary ||
+                    listed(colonField(line, 3), name)
+                if member && spaced(self.AdminGroups, colonField(line, 0)) {
+                    return true
+                }
+                start = index + 1
+            }
+            index += 1
+        }
+        false
+    }
+}
+
+// Creates the authority of a running system, with the usual
+// administrator groups.
+fn SystemAuthority() Authority {
+    Authority {
+        AdminGroups = "wheel sudo admin"
+        Passwd = "/etc/passwd"
+        Group = "/etc/group"
+    }
+}
+
+fn polkitName() String {
+    "org.freedesktop.PolicyKit1"
+}
+
+fn numberText(value u32) String {
+    const wide = u64.From(value)
+    parseBack(wide)
+}
+
+fn parseBack(value u64) String {
+    var digits = ""
+    var rest = value
+    if rest == 0 return "0"
+    while rest > 0 {
+        const digit = rest % 10
+        const letter = text.Slice("0123456789", digit, digit + 1) else {
+            return digits
+        }
+        digits = letter + digits
+        rest = rest / 10
+    }
+    digits
+}
+
+// Returns the field at a position of a line whose fields are separated
+// by colons, or nothing past the last.
+fn colonField(line String, position i32) String {
+    const size = text.ByteLen(line)
+    var start u64 = 0
+    var index u64 = 0
+    var seen = 0
+    while index <= size {
+        var ends = index == size
+        if !ends {
+            const code = text.ByteAt(line, index) else {
+                return ""
+            }
+            ends = code == 58
+        }
+        if ends {
+            if seen == position {
+                const field = text.Slice(line, start, index) else {
+                    return ""
+                }
+                return field
+            }
+            seen += 1
+            start = index + 1
+        }
+        index += 1
+    }
+    ""
+}
+
+// Returns the first line of a file whose field at a position has a value.
+fn lineWhere(content String, position i32, value String) String {
+    const size = text.ByteLen(content)
+    var start u64 = 0
+    var index u64 = 0
+    while index <= size {
+        var ends = index == size
+        if !ends {
+            const code = text.ByteAt(content, index) else {
+                return ""
+            }
+            ends = code == 10
+        }
+        if ends {
+            const line = text.Slice(content, start, index) else {
+                return ""
+            }
+            if colonField(line, position) == value return line
+            start = index + 1
+        }
+        index += 1
+    }
+    ""
+}
+
+// Reports whether a name is among names separated by commas.
+fn listed(members String, name String) bool {
+    if name == "" return false
+    const found = text.Find("," + members + ",", "," + name + ",")
+    match found {
+        None: false
+        Some(index): true
+    }
+}
+
+// Reports whether a name is among names separated by spaces.
+fn spaced(names String, name String) bool {
+    if name == "" return false
+    const found = text.Find(" " + names + " ", " " + name + " ")
+    match found {
+        None: false
+        Some(index): true
+    }
+}
+
+// Asks polkit whether the owner of a bus name may perform an action.
+// Nothing means polkit gave no answer.
+fn askPolkit(
+    &bus Bus,
+    sender String,
+    permission String,
+    interactive bool
+) Option<bool> {
+    var call = dbus.NewMethodCall(
+        polkitName(),
+        "/org/freedesktop/PolicyKit1/Authority",
+        "org.freedesktop.PolicyKit1.Authority",
+        "CheckAuthorization"
+    )
+    const created = dbus.NewEncoder()
+    const encoder = match created {
+        None: {
+            return .None
+        }
+        Some(found): found
+    }
+    var body = encoder
+    body.BeginStruct()
+    body.String("system-bus-name")
+    const subject = body.BeginArray(8)
+    body.BeginStruct()
+    body.String("name")
+    body.Variant("s")
+    body.String(sender)
+    body.EndArray(subject)
+    body.String(permission)
+    const details = body.BeginArray(8)
+    body.EndArray(details)
+    var flags u32 = 0
+    if interactive {
+        flags = 1
+    }
+    body.Uint32(flags)
+    body.String("")
+    if !call.SetArguments("(sa{sv})sa{ss}us", $body) return .None
+    const reply = bus.Call($call) else {
+        return .None
+    }
+    if !reply.IsReturn() return .None
+    const arguments = reply.Arguments()
+    match arguments {
+        None: .None
+        Some(decoder): {
+            var reader = decoder
+            reader.BeginStruct()
+            const authorized = reader.Bool()
+            if reader.Failed() return .None
+            .Some(authorized)
+        }
+    }
+}

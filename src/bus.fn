@@ -1,0 +1,383 @@
+package busservice
+
+import dbus
+import linux
+import std.bytes
+import std.collections
+import std.text
+
+// Tells why a conversation with the bus failed.
+enum Error {
+    // The bus closed the connection.
+    Closed
+    // Reading or writing the socket failed.
+    Io
+    // The bus refused the handshake or answered with an error.
+    Rejected
+    // The bus sent something that is not a D-Bus message.
+    Protocol
+    // A message could not be marshalled.
+    Invalid
+}
+
+// A connection to a message bus that is used from one thread: every call
+// waits for its answer, and the messages that arrive meanwhile are kept
+// for `Next`.
+struct Bus {
+    descriptor i32
+    serial u32
+    waiting own collections.Queue<own dbus.Message>
+    poller own linux.Poller
+    // Holds the unique name the bus assigned, such as `:1.42`.
+    Name String
+    // Holds the identifier the bus sent when it accepted the connection.
+    ServerID String
+
+    // Returns the descriptor of the socket, to watch for messages.
+    fn Descriptor(self) i32 {
+        self.descriptor
+    }
+
+    // Reports whether a message read earlier waits to be taken.
+    fn Pending(self) bool {
+        !self.waiting.IsEmpty()
+    }
+
+    // Sends a message and returns the serial it went out under.
+    fn Send(&self, $message own dbus.Message) Result<u32, Error> {
+        self.serial += 1
+        if self.serial == 0 {
+            self.serial = 1
+        }
+        const wire = dbus.Marshal(message, self.serial)
+        match wire {
+            None: .Err(.Invalid)
+            Some(data): {
+                if !writeAll(self.descriptor, data) return .Err(.Io)
+                .Ok(self.serial)
+            }
+        }
+    }
+
+    fn read(self) Result<own dbus.Message, Error> {
+        const size = dbus.PreambleSize()
+        const head = readExactly(self.descriptor, size) else error {
+            return .Err(error)
+        }
+        const parsed = dbus.ParsePreamble($head)
+        match parsed {
+            None: .Err(.Protocol)
+            Some(preamble): {
+                if preamble.Rest() > dbus.MaxMessage() return .Err(.Protocol)
+                const length = preamble.Rest()
+                const rest = readExactly(self.descriptor, length) else error {
+                    return .Err(error)
+                }
+                const message = dbus.Parse(preamble, $rest)
+                match message {
+                    None: .Err(.Protocol)
+                    Some(found): .Ok(found)
+                }
+            }
+        }
+    }
+
+    // Returns the next message: one kept while a call waited for its
+    // answer, or else one read from the socket, waiting for it to arrive.
+    fn Next(&self) Result<own dbus.Message, Error> {
+        const kept = self.waiting.Dequeue()
+        match kept {
+            Some(message): .Ok(message)
+            None: self.read()
+        }
+    }
+
+    // Sends a method call and waits for its answer. An error reply comes
+    // back as a message whose `IsFailure` is true.
+    fn Call(&self, $message own dbus.Message) Result<own dbus.Message, Error> {
+        const serial = self.Send($message) else error {
+            return .Err(error)
+        }
+        while true {
+            const arrived = self.read() else error {
+                return .Err(error)
+            }
+            const answers = arrived.ReplySerial == serial &&
+                (arrived.IsReturn() || arrived.IsFailure())
+            if answers return .Ok(arrived)
+            self.waiting.Enqueue($arrived)
+        }
+        .Err(.Closed)
+    }
+
+    // Has the signals that ask a service to end, SIGTERM and SIGINT, make
+    // `Await` return instead of ending the process at once. Call it before
+    // anything else in the program starts a thread.
+    fn HoldTermination(&self) bool {
+        const signals = linux.WatchSignals("15 2") else {
+            return false
+        }
+        const watched = self.poller.Watch(signals, 2)
+        match watched {
+            Ok: true
+            Err(error): false
+        }
+    }
+
+    // Waits for the next message. Returns nothing when the service is
+    // asked to end or the bus closed the connection.
+    fn Await(&self) Option<own dbus.Message> {
+        if self.Pending() {
+            const kept = self.waiting.Dequeue()
+            return kept
+        }
+        while true {
+            const ready = self.poller.Wait(-1) else {
+                return .None
+            }
+            if ready.TimedOut continue
+            if ready.Token == 2 return .None
+            const arrived = self.read() else {
+                return .None
+            }
+            return .Some(arrived)
+        }
+        .None
+    }
+
+    // Waits for the next method call, passing over everything else that
+    // arrives. Returns nothing when the service is asked to end or the bus
+    // closed the connection.
+    fn AwaitCall(&self) Option<own dbus.Message> {
+        while true {
+            const arrived = self.Await()
+            match arrived {
+                None: {
+                    return .None
+                }
+                Some(message): {
+                    if message.IsCall() return .Some(message)
+                }
+            }
+        }
+        .None
+    }
+
+    // Closes the connection.
+    fn Close(&self) void {
+        if self.descriptor >= 0 {
+            linux.CloseDescriptor(self.descriptor)
+            self.descriptor = -1
+        }
+    }
+}
+
+fn writeAll(descriptor i32, data bytes.Bytes) bool {
+    const size = data.Len() else {
+        return false
+    }
+    var sent u64 = 0
+    while sent < size {
+        const rest = data.Slice(sent, size) else {
+            return false
+        }
+        const written = linux.WriteSome(descriptor, rest) else {
+            return false
+        }
+        if written == 0 return false
+        sent += written
+    }
+    true
+}
+
+fn readExactly(descriptor i32, count u64) Result<own bytes.Bytes, Error> {
+    const opened = bytes.NewBuilder(count) else {
+        return .Err(.Protocol)
+    }
+    var builder = opened
+    var got u64 = 0
+    while got < count {
+        const part = linux.ReadSome(descriptor, count - got) else {
+            return .Err(.Io)
+        }
+        const size = part.Len() else {
+            return .Err(.Io)
+        }
+        if size == 0 return .Err(.Closed)
+        // The builder was made for exactly `count` bytes.
+        discard builder.Write(part)
+        got += size
+    }
+    const whole = builder.Finish() else {
+        return .Err(.Protocol)
+    }
+    .Ok(whole)
+}
+
+// Reads one line of the handshake, without its end, at most 512 bytes.
+fn readLine(descriptor i32) Result<String, Error> {
+    var line = ""
+    while text.ByteLen(line) < 512 {
+        const part = linux.ReadSome(descriptor, 1) else {
+            return .Err(.Io)
+        }
+        const size = part.Len() else {
+            return .Err(.Io)
+        }
+        if size == 0 return .Err(.Closed)
+        const letter = part.Text() else {
+            return .Err(.Protocol)
+        }
+        if letter == "\n" return .Ok(trimmed(line))
+        line += letter
+    }
+    .Err(.Protocol)
+}
+
+fn trimmed(line String) String {
+    var end = text.ByteLen(line)
+    var trimming = true
+    while trimming && end > 0 {
+        const code = text.ByteAt(line, end - 1) else {
+            return text.Copy(line)
+        }
+        if code == 13 || code == 32 {
+            end -= 1
+        } else {
+            trimming = false
+        }
+    }
+    const kept = text.Slice(line, 0, end) else {
+        return text.Copy(line)
+    }
+    kept
+}
+
+fn handshake(descriptor i32) Result<String, Error> {
+    const hello = bytes.FromText("\0AUTH EXTERNAL\r\n")
+    if !writeAll(descriptor, hello) return .Err(.Io)
+    const challenge = readLine(descriptor) else error {
+        return .Err(error)
+    }
+    if !text.StartsWith(challenge, "DATA") return .Err(.Rejected)
+    if !writeAll(descriptor, bytes.FromText("DATA\r\n")) return .Err(.Io)
+    const verdict = readLine(descriptor) else error {
+        return .Err(error)
+    }
+    if !text.StartsWith(verdict, "OK ") return .Err(.Rejected)
+    const id = text.Slice(verdict, 3, text.ByteLen(verdict)) else {
+        return .Err(.Rejected)
+    }
+    if !writeAll(descriptor, bytes.FromText("BEGIN\r\n")) return .Err(.Io)
+    .Ok(id)
+}
+
+fn firstText(message dbus.Message) String {
+    const arguments = message.Arguments()
+    match arguments {
+        None: ""
+        Some(decoder): {
+            var reader = decoder
+            const value = reader.String()
+            if reader.Failed() return ""
+            value
+        }
+    }
+}
+
+// Connects to the bus that listens on a Unix socket path, authenticates
+// as the user of this process and says Hello.
+fn Connect(path String) Result<own Bus, Error> {
+    const descriptor = linux.ConnectLocal(path, 0) else {
+        return .Err(.Io)
+    }
+    const id = handshake(descriptor) else error {
+        linux.CloseDescriptor(descriptor)
+        return .Err(error)
+    }
+    const poller = linux.NewPoller() else {
+        linux.CloseDescriptor(descriptor)
+        return .Err(.Io)
+    }
+    poller.Watch(descriptor, 1) else {
+        linux.CloseDescriptor(descriptor)
+        return .Err(.Io)
+    }
+    var bus = own Bus {
+        descriptor = descriptor
+        serial = 0
+        waiting = collections.NewQueue<own dbus.Message>()
+        poller = poller
+        Name = ""
+        ServerID = id
+    }
+    const greeted = bus.Call(busCall("Hello")) else error {
+        bus.Close()
+        return .Err(error)
+    }
+    if !greeted.IsReturn() {
+        bus.Close()
+        return .Err(.Rejected)
+    }
+    bus.Name = firstText(greeted)
+    .Ok(bus)
+}
+
+// Returns the socket of the system bus: the first `unix:path=` entry of
+// an address such as DBUS_SYSTEM_BUS_ADDRESS holds, or the fallback when
+// the address names none.
+fn SocketPath(address String, fallback String) String {
+    const size = text.ByteLen(address)
+    var start u64 = 0
+    var index u64 = 0
+    while index <= size {
+        var ends = index == size
+        if !ends {
+            const code = text.ByteAt(address, index) else {
+                return text.Copy(fallback)
+            }
+            ends = code == 59
+        }
+        if ends {
+            const entry = text.Slice(address, start, index) else {
+                return text.Copy(fallback)
+            }
+            const path = unixPath(entry)
+            if path != "" return path
+            start = index + 1
+        }
+        index += 1
+    }
+    text.Copy(fallback)
+}
+
+// Returns the `path=` option of one `unix:` address entry, or nothing.
+fn unixPath(entry String) String {
+    if !text.StartsWith(entry, "unix:") return ""
+    const size = text.ByteLen(entry)
+    var start u64 = 5
+    var index u64 = 5
+    while index <= size {
+        var ends = index == size
+        if !ends {
+            const code = text.ByteAt(entry, index) else {
+                return ""
+            }
+            ends = code == 44
+        }
+        if ends {
+            const option = text.Slice(entry, start, index) else {
+                return ""
+            }
+            if text.StartsWith(option, "path=") {
+                const path = text.Slice(option, 5, text.ByteLen(option)) else {
+                    return ""
+                }
+                return path
+            }
+            start = index + 1
+        }
+        index += 1
+    }
+    ""
+}

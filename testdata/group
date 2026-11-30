@@ -1,0 +1,7 @@
+root:x:0:
+wheel:x:10:anna,someone
+sudo:x:1001:
+anna:x:1000:
+carla:x:1002:
+wheelish:x:20:carla
+users:x:100:dario,carla

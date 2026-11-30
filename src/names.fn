@@ -1,0 +1,131 @@
+package busservice
+
+import dbus
+
+fn busCall(member String) own dbus.Message {
+    dbus.NewMethodCall(
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        member
+    )
+}
+
+fn textCall(member String, value String) Option<own dbus.Message> {
+    var call = busCall(member)
+    const created = dbus.NewEncoder()
+    match created {
+        None: .None
+        Some(encoder): {
+            var body = encoder
+            body.String(value)
+            if !call.SetArguments("s", $body) return .None
+            .Some(call)
+        }
+    }
+}
+
+fn unsignedOf(reply dbus.Message) Result<u32, Error> {
+    if !reply.IsReturn() return .Err(.Rejected)
+    const arguments = reply.Arguments()
+    match arguments {
+        None: .Err(.Protocol)
+        Some(decoder): {
+            var reader = decoder
+            const value = reader.Uint32()
+            if reader.Failed() return .Err(.Protocol)
+            .Ok(value)
+        }
+    }
+}
+
+methods Bus {
+    // Asks the bus for a well-known name. `flags` is 0, or
+    // `dbus.DoNotQueue()` to fail when the name is taken.
+    fn RequestName(
+        &self,
+        name String,
+        flags u32
+    ) Result<dbus.NameReply, Error> {
+        var call = busCall("RequestName")
+        const created = dbus.NewEncoder()
+        const encoder = match created {
+            None: {
+                return .Err(.Invalid)
+            }
+            Some(found): found
+        }
+        var body = encoder
+        body.String(name)
+        body.Uint32(flags)
+        if !call.SetArguments("su", $body) return .Err(.Invalid)
+        const reply = self.Call($call) else error {
+            return .Err(error)
+        }
+        const code = unsignedOf(reply) else error {
+            return .Err(error)
+        }
+        if code == 1 return .Ok(.PrimaryOwner)
+        if code == 2 return .Ok(.InQueue)
+        if code == 3 return .Ok(.Exists)
+        if code == 4 return .Ok(.AlreadyOwner)
+        .Err(.Protocol)
+    }
+
+    // Asks the bus which Unix user owns a connection.
+    fn ConnectionUser(&self, name String) Result<u32, Error> {
+        const made = textCall("GetConnectionUnixUser", name)
+        match made {
+            None: .Err(.Invalid)
+            Some(call): {
+                const reply = self.Call($call) else error {
+                    return .Err(error)
+                }
+                unsignedOf(reply)
+            }
+        }
+    }
+
+    // Reports whether a well-known name has an owner right now.
+    fn NameHasOwner(&self, name String) bool {
+        const made = textCall("NameHasOwner", name)
+        match made {
+            None: false
+            Some(call): {
+                const reply = self.Call($call) else {
+                    return false
+                }
+                if !reply.IsReturn() return false
+                const arguments = reply.Arguments()
+                match arguments {
+                    None: false
+                    Some(decoder): {
+                        var reader = decoder
+                        const owned = reader.Bool()
+                        !reader.Failed() && owned
+                    }
+                }
+            }
+        }
+    }
+
+    // Reports whether the bus can start a service for a well-known name.
+    fn Activatable(&self, name String) bool {
+        const reply = self.Call(busCall("ListActivatableNames")) else {
+            return false
+        }
+        if !reply.IsReturn() return false
+        const arguments = reply.Arguments()
+        match arguments {
+            None: false
+            Some(decoder): {
+                var reader = decoder
+                const end = reader.BeginArray(4)
+                while reader.More(end) {
+                    if reader.String() == name return true
+                }
+                false
+            }
+        }
+    }
+}

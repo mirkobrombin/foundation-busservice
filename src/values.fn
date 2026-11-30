@@ -1,0 +1,371 @@
+package busservice
+
+import dbus
+import std.format
+import std.parse
+import std.text
+
+// Returns the entry at a position of a text whose entries each end with
+// a NUL byte, or nothing past the last.
+fn entryAt(list String, position i32) String {
+    const size = text.ByteLen(list)
+    var start u64 = 0
+    var index u64 = 0
+    var seen = 0
+    while index < size {
+        const code = text.ByteAt(list, index) else {
+            return ""
+        }
+        if code == 0 {
+            if seen == position {
+                const entry = text.Slice(list, start, index) else {
+                    return ""
+                }
+                return entry
+            }
+            seen += 1
+            start = index + 1
+        }
+        index += 1
+    }
+    ""
+}
+
+// Returns the position of an entry in such a text, or -1.
+fn entryIndex(list String, wanted String) i32 {
+    var position = 0
+    var searching = true
+    while searching {
+        const start = offsetOf(list, position)
+        if start < 0 return -1
+        if entryAt(list, position) == wanted return position
+        position += 1
+    }
+    - 1
+}
+
+// Returns where the entry at a position starts, or -1 past the last.
+fn offsetOf(list String, position i32) i64 {
+    const size = text.ByteLen(list)
+    var index u64 = 0
+    var seen = 0
+    var start i64 = 0
+    while index < size {
+        if seen == position return start
+        const code = text.ByteAt(list, index) else {
+            return -1
+        }
+        index += 1
+        if code == 0 {
+            seen += 1
+            const next = i64.From(index) else {
+                return -1
+            }
+            start = next
+        }
+    }
+    - 1
+}
+
+// A set of named values of the kinds services publish as properties:
+// texts, lists of texts, flags and numbers. The order they are added in is
+// the order they are sent in.
+struct Values {
+    names String
+    kinds String
+    held String
+
+    fn add(&self, name String, kind String, value String) void {
+        self.names += name + "\0"
+        self.kinds += kind + "\0"
+        self.held += value + "\0"
+    }
+
+    // Counts the values.
+    fn Len(self) i32 {
+        var count = 0
+        while offsetOf(self.names, count) >= 0 {
+            count += 1
+        }
+        count
+    }
+
+    // Adds a text.
+    fn Text(&self, name String, value String) void {
+        self.add(name, "s", value)
+    }
+
+    // Adds an object path.
+    fn Path(&self, name String, value String) void {
+        self.add(name, "o", value)
+    }
+
+    // Adds a list of texts, given with a line feed after each one.
+    fn Texts(&self, name String, items String) void {
+        self.add(name, "as", items)
+    }
+
+    // Adds a flag.
+    fn Flag(&self, name String, value bool) void {
+        self.add(name, "b", format.Bool(value))
+    }
+
+    // Adds an unsigned number of 32 bits.
+    fn Unsigned(&self, name String, value u32) void {
+        self.add(name, "u", format.U32(value))
+    }
+
+    // Adds an unsigned number of 64 bits.
+    fn Long(&self, name String, value u64) void {
+        self.add(name, "t", format.U64(value))
+    }
+
+    // Adds a signed number of 32 bits.
+    fn Signed(&self, name String, value i32) void {
+        self.add(name, "i", format.I32(value))
+    }
+
+    // Adds a signed number of 64 bits.
+    fn SignedLong(&self, name String, value i64) void {
+        self.add(name, "x", format.I64(value))
+    }
+
+    // Reports whether a value has this name.
+    fn Has(self, name String) bool {
+        entryIndex(self.names, name) >= 0
+    }
+
+    // Returns the name of the value at a position.
+    fn NameAt(self, position i32) String {
+        entryAt(self.names, position)
+    }
+
+    // Writes the value at a position into a message body as a variant.
+    fn encodeAt(self, &body dbus.Encoder, position i32) void {
+        const kind = entryAt(self.kinds, position)
+        const value = entryAt(self.held, position)
+        body.Variant(kind)
+        if kind == "s" {
+            body.String(value)
+        }
+        if kind == "o" {
+            body.ObjectPath(value)
+        }
+        if kind == "b" {
+            body.Bool(value == "true")
+        }
+        if kind == "as" {
+            encodeTexts(&body, value)
+        }
+        encodeNumber(&body, kind, value)
+    }
+
+    // Writes every value into a message body as a dictionary from names
+    // to variants.
+    fn Encode(self, &body dbus.Encoder) void {
+        const mark = body.BeginArray(8)
+        var position = 0
+        const count = self.Len()
+        while position < count {
+            body.BeginStruct()
+            body.String(entryAt(self.names, position))
+            self.encodeAt(&body, position)
+            position += 1
+        }
+        body.EndArray(mark)
+    }
+
+    // Returns the values with the given names, in the order of the names,
+    // which are given with a space between them.
+    fn Only(self, names String) Values {
+        var out = NoValues()
+        const size = text.ByteLen(names)
+        var start u64 = 0
+        var index u64 = 0
+        while index <= size {
+            var ends = index == size
+            if !ends {
+                const code = text.ByteAt(names, index) else {
+                    return out
+                }
+                ends = code == 32
+            }
+            if ends {
+                const name = text.Slice(names, start, index) else {
+                    return out
+                }
+                const position = entryIndex(self.names, name)
+                if position >= 0 {
+                    out.add(
+                        name,
+                        entryAt(self.kinds, position),
+                        entryAt(self.held, position)
+                    )
+                }
+                start = index + 1
+            }
+            index += 1
+        }
+        out
+    }
+}
+
+// Writes a number of the given kind, read back from its digits.
+fn encodeNumber(&body dbus.Encoder, kind String, value String) void {
+    if kind == "u" || kind == "t" {
+        const number = parse.U64(value) else {
+            return
+        }
+        if kind == "t" {
+            body.Uint64(number)
+            return
+        }
+        const narrow = u32.From(number) else {
+            return
+        }
+        body.Uint32(narrow)
+    }
+    if kind == "i" || kind == "x" {
+        const number = parse.I64(value) else {
+            return
+        }
+        if kind == "x" {
+            body.Int64(number)
+            return
+        }
+        const narrow = i32.From(number) else {
+            return
+        }
+        body.Int32(narrow)
+    }
+}
+
+fn encodeTexts(&body dbus.Encoder, items String) void {
+    const mark = body.BeginArray(4)
+    const size = text.ByteLen(items)
+    var start u64 = 0
+    var index u64 = 0
+    while index < size {
+        const code = text.ByteAt(items, index) else {
+            body.EndArray(mark)
+            return
+        }
+        if code == 10 {
+            const item = text.Slice(items, start, index) else {
+                body.EndArray(mark)
+                return
+            }
+            body.String(item)
+            start = index + 1
+        }
+        index += 1
+    }
+    body.EndArray(mark)
+}
+
+// Creates an empty set of values.
+fn NoValues() Values {
+    Values { names = "" kinds = "" held = "" }
+}
+
+// Creates the reply to `Properties.Get`: the value with a name, or
+// nothing when the set has no such value.
+fn ValueReply(
+    call dbus.Message,
+    values Values,
+    name String
+) Option<own dbus.Message> {
+    const position = entryIndex(values.names, name)
+    if position < 0 return .None
+    var reply = dbus.NewReturn(call)
+    const created = dbus.NewEncoder()
+    match created {
+        None: .None
+        Some(encoder): {
+            var body = encoder
+            values.encodeAt(&body, position)
+            if !reply.SetArguments("v", $body) return .None
+            .Some(reply)
+        }
+    }
+}
+
+// Creates the reply to `Properties.GetAll`: every value of the set.
+fn ValuesReply(call dbus.Message, values Values) own dbus.Message {
+    var reply = dbus.NewReturn(call)
+    const created = dbus.NewEncoder()
+    match created {
+        None: reply
+        Some(encoder): {
+            var body = encoder
+            values.Encode(&body)
+            // A reply that cannot carry its values goes out empty.
+            discard reply.SetArguments("a{sv}", $body)
+            reply
+        }
+    }
+}
+
+// Creates the signal that tells properties of an interface changed, with
+// their new values.
+fn ChangedSignal(
+    path String,
+    interface String,
+    values Values
+) own dbus.Message {
+    var signal = dbus.NewSignal(
+        path,
+        "org.freedesktop.DBus.Properties",
+        "PropertiesChanged"
+    )
+    const created = dbus.NewEncoder()
+    match created {
+        None: signal
+        Some(encoder): {
+            var body = encoder
+            body.String(interface)
+            values.Encode(&body)
+            const none = body.BeginArray(4)
+            body.EndArray(none)
+            // A signal that cannot carry its values goes out empty.
+            discard signal.SetArguments("sa{sv}as", $body)
+            signal
+        }
+    }
+}
+
+// What a call to the Properties interface asks for.
+struct PropertyRequest {
+    // Names the interface the properties belong to.
+    Interface String
+    // Names the property; empty for `GetAll`.
+    Name String
+    // Tells that the arguments were of the kinds the method takes.
+    Valid bool
+}
+
+// Reads the arguments of `Get`, `GetAll` or `Set`.
+fn ReadPropertyRequest(call dbus.Message) PropertyRequest {
+    var request = PropertyRequest { Interface = "" Name = "" Valid = false }
+    var expected = "ss"
+    if call.Member == "GetAll" {
+        expected = "s"
+    }
+    if call.Member == "Set" {
+        expected = "ssv"
+    }
+    if call.Signature != expected return request
+    const arguments = call.Arguments()
+    match arguments {
+        None: request
+        Some(decoder): {
+            var reader = decoder
+            request.Interface = reader.String()
+            if call.Member != "GetAll" {
+                request.Name = reader.String()
+            }
+            request.Valid = !reader.Failed()
+            request
+        }
+    }
+}

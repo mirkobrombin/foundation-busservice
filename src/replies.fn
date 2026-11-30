@@ -1,0 +1,77 @@
+package busservice
+
+import dbus
+
+// Creates the reply to a call that carries one text.
+fn TextReply(call dbus.Message, value String) own dbus.Message {
+    var reply = dbus.NewReturn(call)
+    const created = dbus.NewEncoder()
+    match created {
+        None: reply
+        Some(encoder): {
+            var body = encoder
+            body.String(value)
+            // A reply that cannot carry its text goes out empty.
+            discard reply.SetArguments("s", $body)
+            reply
+        }
+    }
+}
+
+// Creates the error that tells a call named a method nobody has.
+fn UnknownMethod(call dbus.Message) own dbus.Message {
+    dbus.NewFailure(
+        call,
+        "org.freedesktop.DBus.Error.UnknownMethod",
+        "Unknown / invalid method '" + call.Member + "'"
+    )
+}
+
+// Creates the error that tells a call carried the wrong arguments.
+fn InvalidArguments(call dbus.Message) own dbus.Message {
+    dbus.NewFailure(
+        call,
+        "org.freedesktop.DBus.Error.InvalidArgs",
+        "Invalid type / number of args"
+    )
+}
+
+// Creates the error that tells the object lacks the interface of a call.
+fn UnknownInterface(call dbus.Message) own dbus.Message {
+    dbus.NewFailure(
+        call,
+        "org.freedesktop.DBus.Error.UnknownInterface",
+        "Object does not implement the interface '" + call.Interface + "'"
+    )
+}
+
+// Creates the error that tells nothing is exported at the path of a call.
+fn UnknownObject(call dbus.Message) own dbus.Message {
+    dbus.NewFailure(
+        call,
+        "org.freedesktop.DBus.Error.NoSuchObject",
+        "No such object '" + call.Path + "'"
+    )
+}
+
+// Creates an error reply of the standard `Failed` kind.
+fn Failed(call dbus.Message, reason String) own dbus.Message {
+    dbus.NewFailure(call, "org.freedesktop.DBus.Error.Failed", reason)
+}
+
+// Creates an error reply that refuses the arguments, with the reason.
+fn Refused(call dbus.Message, reason String) own dbus.Message {
+    dbus.NewFailure(call, "org.freedesktop.DBus.Error.InvalidArgs", reason)
+}
+
+// Creates the error reply that tells the caller may not do this.
+fn Denied(call dbus.Message, reason String) own dbus.Message {
+    dbus.NewFailure(call, "org.freedesktop.DBus.Error.AccessDenied", reason)
+}
+
+// Answers a call to the Peer interface every object has.
+fn PeerReply(call dbus.Message, serverID String) own dbus.Message {
+    if call.Member == "Ping" return dbus.NewReturn(call)
+    if call.Member == "GetMachineId" return TextReply(call, serverID)
+    UnknownMethod(call)
+}

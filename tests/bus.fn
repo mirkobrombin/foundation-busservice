@@ -1,0 +1,285 @@
+package busservice
+
+import dbus
+import linux
+import std.env
+import std.text
+
+// Returns the socket of the bus the tests talk to, or nothing when the
+// tests run without one.
+fn testBus() String {
+    const configured = env.Get("BUS") else {
+        return ""
+    }
+    match configured {
+        None: ""
+        Some(path): text.Copy(path)
+    }
+}
+
+fn connected() own Bus {
+    const opened = Connect(testBus())
+    match opened {
+        Ok(bus): bus
+        Err(error): panic("cannot connect to the test bus")
+    }
+}
+
+test "an address names the socket of the bus" {
+    expect(SocketPath("unix:path=/a/b", "/x") == "/a/b")
+    expect(SocketPath("tcp:host=h;unix:path=/c,guid=1", "/x") == "/c")
+    expect(SocketPath("unix:abstract=q", "/x") == "/x")
+    expect(SocketPath("", "/x") == "/x")
+}
+
+test "a path above an object names the next step down" {
+    const object = "/org/example/Thing"
+    expect(ParentNode("/", object) == "<node>\n\t<node name=\"org\"/>\n</node>")
+    expect(
+        ParentNode("/org", object) ==
+        "<node>\n\t<node name=\"example\"/>\n</node>"
+    )
+    expect(
+        ParentNode("/org/example", object) ==
+        "<node>\n\t<node name=\"Thing\"/>\n</node>"
+    )
+    expect(ParentNode("/other", object) == "<node>\n</node>")
+    expect(ParentNode(object, object) == "<node>\n</node>")
+    expect(ParentNode("/or", object) == "<node>\n</node>")
+}
+
+test "an introspection is written as the reference library writes it" {
+    var description = NewIntrospection("/org/example/Thing")
+    description.Introspectable()
+    description.Interface("org.example.Thing")
+    description.Method("Set")
+    description.In("value", "s")
+    description.In("", "b")
+    description.Method("Bare")
+    description.Signal("Changed")
+    description.Carries("name", "s")
+    description.Property("Name", "s", "read")
+    description.Peer()
+    const wanted = "<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS " +
+        "Object Introspection 1.0//EN\"\n\t \"http://www.freedesktop.org/" +
+        "standards/dbus/1.0/introspect.dtd\">" +
+        "<node name=\"/org/example/Thing\">" +
+        "<interface name=\"org.freedesktop.DBus.Introspectable\">" +
+        "<method name=\"Introspect\">" +
+        "<arg name=\"out\" type=\"s\" direction=\"out\"></arg>" +
+        "</method></interface>" + "<interface name=\"org.example.Thing\">" +
+        "<method name=\"Set\">" +
+        "<arg name=\"value\" type=\"s\" direction=\"in\"></arg>" +
+        "<arg type=\"b\" direction=\"in\"></arg></method>" +
+        "<method name=\"Bare\"></method>" + "<signal name=\"Changed\">" +
+        "<arg name=\"name\" type=\"s\"></arg></signal>" +
+        "<property name=\"Name\" type=\"s\" access=\"read\"></property>" +
+        "</interface>" + "<interface name=\"org.freedesktop.DBus.Peer\">" +
+        "<method name=\"Ping\"></method><method name=\"GetMachineId\">" +
+        "<arg name=\"machine_uuid\" type=\"s\" direction=\"out\"></arg>" +
+        "</method></interface></node>"
+    expect(description.Text() == wanted)
+}
+
+test "an administrator is found through the group files" {
+    const authority = Authority {
+        AdminGroups = "wheel sudo"
+        Passwd = "testdata/passwd"
+        Group = "testdata/group"
+    }
+    expect(authority.IsAdmin(1000))
+    expect(authority.IsAdmin(1001))
+    expect(!authority.IsAdmin(1002))
+    expect(!authority.IsAdmin(4242))
+    expect(!authority.IsAdmin(1003))
+}
+
+test "a connection says hello, owns a name and asks about names" {
+    if testBus() == "" return
+    var bus = connected()
+    expect(text.StartsWith(bus.Name, ":") && bus.ServerID != "")
+    const owned = bus.RequestName("org.example.BusTest", dbus.DoNotQueue())
+    match owned {
+        Ok(reply): match reply {
+            PrimaryOwner: {}
+            _: panic("the name was not free")
+        }
+        Err(error): panic("cannot ask for the name")
+    }
+    expect(bus.NameHasOwner("org.example.BusTest"))
+    expect(!bus.NameHasOwner("org.example.Nobody"))
+    expect(!bus.Activatable("org.example.Nobody"))
+    const user = bus.ConnectionUser(bus.Name) else {
+        panic("cannot ask who owns the connection")
+    }
+    expect(user == linux.User())
+    const stranger = bus.ConnectionUser(":9.999")
+    match stranger {
+        Ok(found): panic("nobody has that name")
+        Err(error): {}
+    }
+    var other = connected()
+    const taken = other.RequestName("org.example.BusTest", dbus.DoNotQueue())
+    match taken {
+        Ok(reply): match reply {
+            Exists: {}
+            _: panic("the name was taken")
+        }
+        Err(error): panic("cannot ask for the name")
+    }
+    other.Close()
+    bus.Close()
+}
+
+// Reads messages until the answer to a call arrives.
+fn answerTo(&bus Bus, serial u32) own dbus.Message {
+    while true {
+        const arrived = bus.Next() else {
+            panic("the answer did not arrive")
+        }
+        if arrived.ReplySerial == serial return arrived
+    }
+    panic("the answer did not arrive")
+}
+
+fn published() Values {
+    var values = NoValues()
+    values.Text("Name", "thing")
+    values.Texts("Tags", "one\ntwo\n")
+    values.Flag("Ready", true)
+    values.Unsigned("Count", 7)
+    values.Long("Micros", 1700000000000000)
+    values.Signed("Offset", -3)
+    values.SignedLong("Skew", -9000000000)
+    values.Path("Where", "/org/example/Thing")
+    values
+}
+
+fn readNumber(&reader dbus.Decoder, kind String) String {
+    if kind == "u" && reader.Uint32() == 7 return "7"
+    if kind == "t" && reader.Uint64() == 1700000000000000 return "micros"
+    if kind == "i" && reader.Int32() == -3 return "-3"
+    if kind == "x" && reader.Int64() == -9000000000 return "skew"
+    ""
+}
+
+fn variantText(&reader dbus.Decoder, kind String) String {
+    if kind == "s" return reader.String()
+    if kind == "o" return reader.ObjectPath()
+    if kind == "b" {
+        if reader.Bool() return "true"
+        return "false"
+    }
+    if kind != "as" return readNumber(&reader, kind)
+    var out = ""
+    const items = reader.BeginArray(4)
+    while reader.More(items) {
+        out += reader.String() + ","
+    }
+    out
+}
+
+// Reads back a dictionary of variants as text, one `name=value` a line.
+fn dictionaryText($decoder own dbus.Decoder) String {
+    var reader = decoder
+    var out = ""
+    const end = reader.BeginArray(8)
+    while reader.More(end) {
+        reader.BeginStruct()
+        const name = reader.String()
+        const kind = reader.Signature()
+        out += name + ":" + kind + "=" + variantText(&reader, kind) + "\n"
+    }
+    if reader.Failed() return "FAILED"
+    out
+}
+
+test "a server answers calls and announces changes to a client" {
+    if testBus() == "" return
+    var server = connected()
+    var client = connected()
+    const asked = dbus.NewMethodCall(
+        server.Name,
+        "/org/example/Thing",
+        "org.freedesktop.DBus.Properties",
+        "GetAll"
+    )
+    var call = asked
+    const created = dbus.NewEncoder()
+    match created {
+        None: panic("no encoder")
+        Some(encoder): {
+            var body = encoder
+            body.String("org.example.Thing")
+            expect(call.SetArguments("s", $body))
+        }
+    }
+    const serial = client.Send($call) else {
+        panic("cannot send the call")
+    }
+    const arrived = server.AwaitCall()
+    match arrived {
+        None: panic("the call did not arrive")
+        Some(received): {
+            expect(received.IsCall() && received.Member == "GetAll")
+            expect(received.Sender == client.Name)
+            const request = ReadPropertyRequest(received)
+            expect(request.Valid && request.Interface == "org.example.Thing")
+            const reply = ValuesReply(received, published())
+            const sent = server.Send($reply)
+            match sent {
+                Ok(number): {}
+                Err(error): panic("cannot send the reply")
+            }
+        }
+    }
+    const answer = answerTo(&client, serial)
+    expect(answer.IsReturn() && answer.ReplySerial == serial)
+    expect(answer.Signature == "a{sv}")
+    const arguments = answer.Arguments()
+    match arguments {
+        None: panic("no arguments")
+        Some(decoder): {
+            const wanted = "Name:s=thing\nTags:as=one,two,\nReady:b=true\n" +
+                "Count:u=7\nMicros:t=micros\nOffset:i=-3\nSkew:x=skew\n" +
+                "Where:o=/org/example/Thing\n"
+            expect(dictionaryText($decoder) == wanted)
+        }
+    }
+    server.Close()
+    client.Close()
+}
+
+test "a call waits for its own answer and keeps what else arrives" {
+    if testBus() == "" return
+    var server = connected()
+    var client = connected()
+    const ping = dbus.NewMethodCall(
+        server.Name,
+        "/org/example/Thing",
+        "org.freedesktop.DBus.Peer",
+        "Ping"
+    )
+    const serial = client.Send($ping) else {
+        panic("cannot send the ping")
+    }
+    expect(server.NameHasOwner(client.Name))
+    expect(server.Pending())
+    const kept = server.AwaitCall()
+    match kept {
+        None: panic("the ping was lost")
+        Some(received): {
+            expect(received.Member == "Ping")
+            const reply = PeerReply(received, server.ServerID)
+            const sent = server.Send($reply)
+            match sent {
+                Ok(number): {}
+                Err(error): panic("cannot answer the ping")
+            }
+        }
+    }
+    const pong = answerTo(&client, serial)
+    expect(pong.IsReturn() && pong.ReplySerial == serial)
+    server.Close()
+    client.Close()
+}

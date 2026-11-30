@@ -1,0 +1,200 @@
+package busservice
+
+import std.text
+
+fn entity(letter String) String {
+    if letter == "&" return "&amp;"
+    if letter == "<" return "&lt;"
+    if letter == ">" return "&gt;"
+    if letter == "\"" return "&#34;"
+    if letter == "'" return "&#39;"
+    text.Copy(letter)
+}
+
+fn escaped(value String) String {
+    var out = ""
+    const size = text.ByteLen(value)
+    var index u64 = 0
+    while index < size {
+        const letter = text.Slice(value, index, index + 1) else {
+            return out
+        }
+        out += entity(letter)
+        index += 1
+    }
+    out
+}
+
+fn named(name String, value String) String {
+    " " + name + "=\"" + escaped(value) + "\""
+}
+
+// Builds the description an object gives of itself when it is
+// introspected, in the form the reference bus library writes it.
+//
+// Add the interfaces in the order they are listed; inside one, add the
+// methods, then the signals, then the properties.
+struct Introspection {
+    path String
+    body String
+    // Names the element that is open: nothing, `interface`, `method` or
+    // `signal`.
+    open String
+
+    fn closeMember(&self) void {
+        if self.open == "method" || self.open == "signal" {
+            const closing = "</" + self.open + ">"
+            self.body += closing
+            self.open = "interface"
+        }
+    }
+
+    fn closeInterface(&self) void {
+        self.closeMember()
+        if self.open == "interface" {
+            self.body += "</interface>"
+            self.open = ""
+        }
+    }
+
+    // Starts an interface.
+    fn Interface(&self, name String) void {
+        self.closeInterface()
+        self.body += "<interface" + named("name", name) + ">"
+        self.open = "interface"
+    }
+
+    // Starts a method of the open interface.
+    fn Method(&self, name String) void {
+        self.closeMember()
+        self.body += "<method" + named("name", name) + ">"
+        self.open = "method"
+    }
+
+    // Starts a signal of the open interface.
+    fn Signal(&self, name String) void {
+        self.closeMember()
+        self.body += "<signal" + named("name", name) + ">"
+        self.open = "signal"
+    }
+
+    fn argument(&self, name String, kind String, direction String) void {
+        var element = "<arg"
+        if name != "" {
+            element += named("name", name)
+        }
+        element += named("type", kind)
+        if direction != "" {
+            element += named("direction", direction)
+        }
+        self.body += element + "></arg>"
+    }
+
+    // Adds an argument the open method takes.
+    fn In(&self, name String, kind String) void {
+        self.argument(name, kind, "in")
+    }
+
+    // Adds a value the open method returns.
+    fn Out(&self, name String, kind String) void {
+        self.argument(name, kind, "out")
+    }
+
+    // Adds a value the open signal carries.
+    fn Carries(&self, name String, kind String) void {
+        self.argument(name, kind, "")
+    }
+
+    // Adds a property of the open interface; `access` is `read`, `write`
+    // or `readwrite`.
+    fn Property(&self, name String, kind String, access String) void {
+        self.closeMember()
+        self.body += "<property" + named("name", name) +
+            named("type", kind) + named("access", access) +
+            "></property>"
+    }
+
+    // Adds the interface every object answers introspection through.
+    fn Introspectable(&self) void {
+        self.Interface("org.freedesktop.DBus.Introspectable")
+        self.Method("Introspect")
+        self.Out("out", "s")
+    }
+
+    // Adds the standard interface that reads and writes properties.
+    fn Properties(&self) void {
+        self.Interface("org.freedesktop.DBus.Properties")
+        self.Method("Get")
+        self.In("interface_name", "s")
+        self.In("property_name", "s")
+        self.Out("value", "v")
+        self.Method("GetAll")
+        self.In("interface_name", "s")
+        self.Out("properties", "a{sv}")
+        self.Method("Set")
+        self.In("interface_name", "s")
+        self.In("property_name", "s")
+        self.In("value", "v")
+        self.Signal("PropertiesChanged")
+        self.Carries("interface_name", "s")
+        self.Carries("changed_properties", "a{sv}")
+        self.Carries("invalidated_properties", "as")
+    }
+
+    // Adds the interface every connection answers pings through.
+    fn Peer(&self) void {
+        self.Interface("org.freedesktop.DBus.Peer")
+        self.Method("Ping")
+        self.Method("GetMachineId")
+        self.Out("machine_uuid", "s")
+    }
+
+    // Returns the finished description.
+    fn Text(self) String {
+        var tail = ""
+        if self.open == "method" || self.open == "signal" {
+            tail = "</" + self.open + "></interface>"
+        }
+        if self.open == "interface" {
+            tail = "</interface>"
+        }
+        "<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS Object " +
+            "Introspection 1.0//EN\"\n\t \"http://www.freedesktop.org/" +
+            "standards/dbus/1.0/introspect.dtd\"><node" +
+            named("name", self.path) + ">" + self.body + tail + "</node>"
+    }
+}
+
+// Starts the description of the object at a path.
+fn NewIntrospection(path String) Introspection {
+    Introspection { path = text.Copy(path) body = "" open = "" }
+}
+
+// Describes a path above an object by naming the next step down to it,
+// or as an empty node when the path does not lead to the object.
+fn ParentNode(path String, object String) String {
+    var prefix = text.Copy(path)
+    if path != "/" {
+        prefix += "/"
+    }
+    if !text.StartsWith(object, prefix) || path == object {
+        return "<node>\n</node>"
+    }
+    const size = text.ByteLen(object)
+    var end = text.ByteLen(prefix)
+    var scanning = true
+    while scanning && end < size {
+        const code = text.ByteAt(object, end) else {
+            return "<node>\n</node>"
+        }
+        if code == 47 {
+            scanning = false
+        } else {
+            end += 1
+        }
+    }
+    const step = text.Slice(object, text.ByteLen(prefix), end) else {
+        return "<node>\n</node>"
+    }
+    "<node>\n\t<node name=\"" + step + "\"/>\n</node>"
+}
