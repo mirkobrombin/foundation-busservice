@@ -114,6 +114,25 @@ struct Introspection {
             "></property>"
     }
 
+    // Adds a property of the open interface and says how its changes
+    // are told: `true` when `PropertiesChanged` carries the new value,
+    // `invalidates` when it only names the property, `false` when
+    // nothing is sent.
+    fn Emitting(
+        &self,
+        name String,
+        kind String,
+        access String,
+        emits String
+    ) void {
+        self.closeMember()
+        const told = "org.freedesktop.DBus.Property.EmitsChangedSignal"
+        self.body += "<property" + named("name", name) +
+            named("type", kind) + named("access", access) +
+            "><annotation" + named("name", told) + named("value", emits) +
+            "></annotation></property>"
+    }
+
     // Adds the interface every object answers introspection through.
     fn Introspectable(&self) void {
         self.Interface("org.freedesktop.DBus.Introspectable")
@@ -197,4 +216,58 @@ fn ParentNode(path String, object String) String {
         return "<node>\n</node>"
     }
     "<node>\n\t<node name=\"" + step + "\"/>\n</node>"
+}
+
+// Returns the step below a path that leads to an object, or nothing
+// when the object is not below it.
+fn stepBelow(path String, object String) String {
+    var prefix = text.Copy(path)
+    if path != "/" {
+        prefix += "/"
+    }
+    if !text.StartsWith(object, prefix) || path == object return ""
+    const size = text.ByteLen(object)
+    var end = text.ByteLen(prefix)
+    var scanning = true
+    while scanning && end < size {
+        const code = text.ByteAt(object, end) else {
+            return ""
+        }
+        if code == 47 {
+            scanning = false
+        } else {
+            end += 1
+        }
+    }
+    const step = text.Slice(object, text.ByteLen(prefix), end) else {
+        return ""
+    }
+    step
+}
+
+// Describes a path that holds no object itself: the next step down to
+// each object of a service that lies below it, every step once.
+// `objects` lists their paths with a line feed after each.
+fn ChildNodes(path String, objects String) String {
+    var out = "<node>\n"
+    var seen = "\n"
+    const size = text.ByteLen(objects)
+    var start u64 = 0
+    var index u64 = 0
+    while index < size {
+        const code = text.ByteAt(objects, index) else {
+            return out + "</node>"
+        }
+        index += 1
+        if code != 10 continue
+        const object = text.Slice(objects, start, index - 1) else {
+            return out + "</node>"
+        }
+        start = index
+        const step = stepBelow(path, object)
+        if step == "" || text.Contains(seen, "\n" + step + "\n") continue
+        seen += step + "\n"
+        out += "\t<node name=\"" + step + "\"/>\n"
+    }
+    out + "</node>"
 }

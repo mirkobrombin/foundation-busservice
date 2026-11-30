@@ -8,8 +8,8 @@ for the wire protocol and on `linux` for the socket.
   returns nothing when the service is asked to end.
 - `RequestName`, `ConnectionUser`, `NameHasOwner` and `Activatable` cover the bus calls a service
   makes.
-- `Introspection` writes the description of an object, and `ParentNode` the one of a path above
-  it.
+- `Introspection` writes the description of an object, `ParentNode` the one of a path above
+  it, and `ChildNodes` the one of a path above several objects.
 - `Values` holds properties; `ValueReply`, `ValuesReply` and `ChangedSignal` send them.
 - `Shape` builds a value of any D-Bus type from its signature, for a property (`Values.Shaped`),
   a reply (`ShapedReply`) or a signal (`ShapedSignal`).

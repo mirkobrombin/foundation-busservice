@@ -48,6 +48,31 @@ test "a path above an object names the next step down" {
     expect(ParentNode("/or", object) == "<node>\n</node>")
 }
 
+test "paths above several objects name each next step once" {
+    const objects = "/org/a/One\n/org/a/Two\n/org/b\n/dev/x/y\n"
+    expect(
+        ChildNodes("/", objects) ==
+        "<node>\n\t<node name=\"org\"/>\n\t<node name=\"dev\"/>\n</node>"
+    )
+    expect(
+        ChildNodes("/org/a", objects) ==
+        "<node>\n\t<node name=\"One\"/>\n\t<node name=\"Two\"/>\n</node>"
+    )
+    expect(ChildNodes("/org/a/One", objects) == "<node>\n</node>")
+    expect(ChildNodes("/nope", objects) == "<node>\n</node>")
+    var written = NewIntrospection("/p")
+    written.Interface("org.example.I")
+    written.Emitting("Level", "u", "read", "false")
+    expect(
+        text.Contains(
+            written.Text(),
+            "<property name=\"Level\" type=\"u\" access=\"read\">" +
+            "<annotation name=\"org.freedesktop.DBus.Property." +
+            "EmitsChangedSignal\" value=\"false\"></annotation></property>"
+        )
+    )
+}
+
 test "an introspection is written as the reference library writes it" {
     var description = NewIntrospection("/org/example/Thing")
     description.Introspectable()
