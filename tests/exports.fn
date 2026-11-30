@@ -1,6 +1,7 @@
 package busservice
 
 import dbus
+import std.bytes
 import std.text
 import texts
 
@@ -86,4 +87,13 @@ test "descriptions escape values as encoding/xml does" {
         "name=\"/p\"><interface name=\"a&#34;b&#39;c&amp;d&lt;e&gt;f&#x9;g" +
         "&#xA;h&#xD;i" + texts.FromCode(65533) +
         "é\"></interface></node>")
+}
+
+test "error replies are worded as godbus words them" {
+    const call = exportCall("/a", "x.y", "Z", "")
+    expect(ErrorText(Failed(call, "it broke")) == "it broke")
+    var bare = dbus.NewFailure(call, "x.y.Error.Bare", "")
+    bare.Signature = ""
+    bare.Body = bytes.FromText("")
+    expect(ErrorText(bare) == "x.y.Error.Bare")
 }

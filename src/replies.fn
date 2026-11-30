@@ -1,6 +1,8 @@
 package busservice
 
 import dbus
+import std.text
+import texts
 
 // Creates the reply to a call that carries one text.
 fn TextReply(call dbus.Message, value String) own dbus.Message {
@@ -74,4 +76,21 @@ fn PeerReply(call dbus.Message, serverID String) own dbus.Message {
     if call.Member == "Ping" return dbus.NewReturn(call)
     if call.Member == "GetMachineId" return TextReply(call, serverID)
     UnknownMethod(call)
+}
+
+// Words an error reply the way godbus does: its first argument when that
+// is a text, otherwise its name.
+fn ErrorText(reply dbus.Message) String {
+    const first = texts.Slice(reply.Signature, 0, 1)
+    if first != "s" return text.Copy(reply.ErrorName)
+    const arguments = reply.Arguments()
+    match arguments {
+        None: text.Copy(reply.ErrorName)
+        Some(decoder): {
+            var reader = decoder
+            const value = reader.String()
+            if reader.Failed() return text.Copy(reply.ErrorName)
+            value
+        }
+    }
 }
