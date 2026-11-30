@@ -1,0 +1,89 @@
+package busservice
+
+import dbus
+import std.text
+import texts
+
+fn exportCall(
+    path String,
+    interface String,
+    member String,
+    signature String
+) own dbus.Message {
+    var call = dbus.NewMethodCall("x.y", path, interface, member)
+    call.Signature = text.Copy(signature)
+    call
+}
+
+fn exampleExports() Exports {
+    var table = NoExports()
+    table.Add("/a/b", "x.y.Thing", "Find:x List: Rename:ss")
+    table.Add("/a/b", "org.freedesktop.DBus.Properties", "Get:ss GetAll:s")
+    table.Add("/a/b", "x.y.Extra", "")
+    table.Add("/a/c/d", "org.freedesktop.DBus.Introspectable", "Introspect:")
+    table
+}
+
+test "calls reach methods as the reference bus library routes them" {
+    const table = exampleExports()
+    const found = table.Resolve(exportCall("/a/b", "x.y.Thing", "Find", "x"))
+    expect(found.Reaches() && found.Interface == "x.y.Thing")
+    const bare = table.Resolve(exportCall("/a/b", "", "GetAll", "s"))
+    expect(bare.Reaches())
+    expect(bare.Interface == "org.freedesktop.DBus.Properties")
+    const wrong = table.Resolve(exportCall("/a/b", "x.y.Thing", "Find", "i"))
+    expect(!wrong.Reaches() && !wrong.Lists())
+    const missing = table.Resolve(exportCall("/a/b", "x.y.Extra", "Find", "x"))
+    const reply = missing.Refusal(exportCall("/a/b", "x.y.Extra", "Find", "x"))
+    expect(reply.ErrorName == "org.freedesktop.DBus.Error.UnknownMethod")
+    const other = exportCall("/a/b", "x.y.None", "Find", "x")
+    const refused = table.Resolve(other).Refusal(other)
+    expect(refused.ErrorName == "org.freedesktop.DBus.Error.UnknownInterface")
+    const argued = exportCall("/a/b", "", "Rename", "s")
+    const invalid = table.Resolve(argued).Refusal(argued)
+    expect(invalid.ErrorName == "org.freedesktop.DBus.Error.InvalidArgs")
+}
+
+test "the peer interface answers on any path" {
+    const table = exampleExports()
+    const pinged = table.Resolve(
+        exportCall("/z", "org.freedesktop.DBus.Peer", "Ping", "")
+    )
+    expect(pinged.Pings())
+    const other = exportCall("/a/b", "org.freedesktop.DBus.Peer", "X", "")
+    const refused = table.Resolve(other).Refusal(other)
+    expect(refused.ErrorName == "org.freedesktop.DBus.Error.UnknownMethod")
+    const bare = table.Resolve(exportCall("/a/b", "", "Ping", ""))
+    expect(!bare.Pings() && !bare.Reaches())
+}
+
+test "a path with no object answers only introspection" {
+    var table = exampleExports()
+    const above = table.Resolve(exportCall("/a", "", "Introspect", ""))
+    expect(above.Lists())
+    expect(table.Children("/a") == "<node>\n\t<node name=\"b\"/>\n" +
+        "\t<node name=\"c\"/>\n</node>")
+    const other = exportCall("/a", "x.y.Thing", "Find", "x")
+    const refused = table.Resolve(other).Refusal(other)
+    expect(refused.ErrorName == "org.freedesktop.DBus.Error.UnknownInterface")
+    const method = exportCall("/a", "", "Find", "x")
+    const unknown = table.Resolve(method).Refusal(method)
+    expect(unknown.ErrorName == "org.freedesktop.DBus.Error.UnknownMethod")
+    table.Remove("/a/b")
+    expect(!table.Has("/a/b") && table.Has("/a/c/d"))
+    expect(table.Paths().Len() == 1)
+    expect(table.Children("/a") == "<node>\n\t<node name=\"c\"/>\n</node>")
+}
+
+test "descriptions escape values as encoding/xml does" {
+    var description = NewIntrospection("/p")
+    description.Interface(
+        "a\"b'c&d<e>f\tg\nh\ri" + texts.FromCode(1) + "é"
+    )
+    expect(description.Text() == "<!DOCTYPE node PUBLIC \"-//freedesktop//" +
+        "DTD D-BUS Object Introspection 1.0//EN\"\n\t \"http://www." +
+        "freedesktop.org/standards/dbus/1.0/introspect.dtd\"><node " +
+        "name=\"/p\"><interface name=\"a&#34;b&#39;c&amp;d&lt;e&gt;f&#x9;g" +
+        "&#xA;h&#xD;i" + texts.FromCode(65533) +
+        "é\"></interface></node>")
+}

@@ -1,0 +1,190 @@
+package busservice
+
+import dbus
+import std.text
+import texts
+
+// Tells what a call to the objects of a connection comes to, the way the
+// reference bus library routes it.
+enum Resolution {
+    // The call pings the connection or asks for the machine id through
+    // the peer interface, on any path.
+    Peer
+    // The call is for a method of an interface the object exports.
+    Method
+    // The call introspects a path no object is exported at, which answers
+    // with the steps below it.
+    Children
+    // The object lacks the interface the call names.
+    NoInterface
+    // No interface of the object has the method the call names.
+    NoMethod
+    // The method takes other arguments than the call carries.
+    BadArguments
+}
+
+// Holds what a call comes to and the interface of the method it reaches.
+struct Resolved {
+    // Tells what the call comes to.
+    Kind Resolution
+    // Names the interface of the method, when the call reaches one.
+    Interface String
+
+    // Reports whether the call reaches a method.
+    fn Reaches(self) bool {
+        match self.Kind {
+            Method: true
+            _: false
+        }
+    }
+
+    // Reports whether the call is answered by the peer interface.
+    fn Pings(self) bool {
+        match self.Kind {
+            Peer: true
+            _: false
+        }
+    }
+
+    // Reports whether the call introspects a path with no object.
+    fn Lists(self) bool {
+        match self.Kind {
+            Children: true
+            _: false
+        }
+    }
+
+    // Creates the error that answers a call that reaches no method.
+    fn Refusal(self, call dbus.Message) own dbus.Message {
+        match self.Kind {
+            NoInterface: UnknownInterface(call)
+            NoMethod: UnknownMethod(call)
+            _: InvalidArguments(call)
+        }
+    }
+}
+
+fn resolved(kind Resolution, interface String) Resolved {
+    Resolved { Kind = kind Interface = text.Copy(interface) }
+}
+
+// The objects a connection exports and the methods of their interfaces,
+// routed as the reference bus library routes the method tables a service
+// exports. Each path holds its interfaces in the order they were added.
+struct Exports {
+    paths texts.List
+    // Holds, for each path, a line for each method: its interface, its
+    // name and the signature of its arguments, a tab between them.
+    tables texts.List
+
+    // Adds an interface to the object at a path, exporting the object when
+    // it is new. `members` lists the methods, each as its name, a colon and
+    // the signature of its arguments, with a space between them.
+    fn Add(&self, path String, interface String, members String) void {
+        var lines = ""
+        const listed = texts.Fields(members)
+        var index = 0
+        while index < listed.Len() {
+            const parts = texts.Cut(listed.At(index), ":")
+            lines += interface + "\t" + parts.Before + "\t" + parts.After + "\n"
+            index += 1
+        }
+        if listed.Len() == 0 {
+            lines = interface + "\t\t\n"
+        }
+        const at = self.paths.Find(path)
+        if at < 0 {
+            self.paths.Append(text.Copy(path))
+            self.tables.Append($lines)
+            return
+        }
+        self.tables.Set(at, self.tables.At(at) + lines)
+    }
+
+    // Stops exporting the object at a path.
+    fn Remove(&self, path String) void {
+        const at = self.paths.Find(path)
+        if at < 0 return
+        self.paths = self.paths.WithoutAt(at)
+        self.tables = self.tables.WithoutAt(at)
+    }
+
+    // Reports whether an object is exported at a path.
+    fn Has(self, path String) bool {
+        self.paths.Contains(path)
+    }
+
+    // Lists the paths of the exported objects, in the order they came.
+    fn Paths(self) texts.List {
+        var out = texts.NewList()
+        var index = 0
+        while index < self.paths.Len() {
+            out.Append(self.paths.At(index))
+            index += 1
+        }
+        out
+    }
+
+    // Describes a path with no object: the step below it toward each
+    // exported object.
+    fn Children(self, path String) String {
+        var objects = ""
+        var index = 0
+        while index < self.paths.Len() {
+            objects += self.paths.At(index) + "\n"
+            index += 1
+        }
+        ChildNodes(path, objects)
+    }
+
+    // Tells what a call comes to. The peer interface answers first, on
+    // any path; a path with no object answers only introspection; a call
+    // that names no interface reaches the first interface of the object
+    // that has its method.
+    fn Resolve(self, call dbus.Message) Resolved {
+        const peer = "org.freedesktop.DBus.Peer"
+        if call.Interface == peer return peerResolution(call)
+        const at = self.paths.Find(call.Path)
+        if at < 0 return bareResolution(call)
+        const lines = texts.Lines(self.tables.At(at))
+        const wanted = text.Copy(call.Interface)
+        var known = wanted == ""
+        var index = 0
+        while index < lines.Len() {
+            const fields = texts.Split(lines.At(index), 9)
+            index += 1
+            const interface = fields.At(0)
+            const named = wanted == "" || interface == wanted
+            if !named continue
+            known = true
+            if fields.At(1) != call.Member continue
+            if fields.At(2) != call.Signature {
+                return resolved(.BadArguments, interface)
+            }
+            return resolved(.Method, interface)
+        }
+        if !known return resolved(.NoInterface, wanted)
+        resolved(.NoMethod, wanted)
+    }
+}
+
+fn peerResolution(call dbus.Message) Resolved {
+    const peer = "org.freedesktop.DBus.Peer"
+    const pinged = call.Member == "Ping" || call.Member == "GetMachineId"
+    if pinged return resolved(.Peer, peer)
+    resolved(.NoMethod, peer)
+}
+
+fn bareResolution(call dbus.Message) Resolved {
+    const introspectable = "org.freedesktop.DBus.Introspectable"
+    const named = call.Interface == "" || call.Interface == introspectable
+    if !named return resolved(.NoInterface, call.Interface)
+    if call.Member != "Introspect" return resolved(.NoMethod, introspectable)
+    if call.Signature != "" return resolved(.BadArguments, introspectable)
+    resolved(.Children, introspectable)
+}
+
+// Creates an empty table of exported objects.
+fn NoExports() Exports {
+    Exports { paths = texts.NewList() tables = texts.NewList() }
+}

@@ -24,6 +24,9 @@ for the wire protocol and on `linux` for the socket.
 - `Object` tells where a call goes (`Route`), describes itself and the paths above it
   (`Described`) and answers for read-only properties (`ReadOnly`). `Bus.Answer` and
   `Bus.Announce` send what comes of it.
+- `Exports` holds the objects of a service with several of them and routes calls to their
+  interfaces as godbus routes the method tables a Go service exports (`Resolve`), answering
+  paths above them with the steps below (`Children`).
 - `TextReply`, `UnknownMethod`, `UnknownInterface`, `InvalidArguments`, `Failed`, `Refused`,
   `Denied` and `PeerReply` build the usual replies.
 - `Authority` decides who may change the system: root, then polkit when it is there, then the

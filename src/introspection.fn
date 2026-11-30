@@ -1,26 +1,41 @@
 package busservice
 
+import std.format
 import std.text
+import texts
 
-fn entity(letter String) String {
-    if letter == "&" return "&amp;"
-    if letter == "<" return "&lt;"
-    if letter == ">" return "&gt;"
-    if letter == "\"" return "&#34;"
-    if letter == "'" return "&#39;"
-    text.Copy(letter)
+// Gives what stands for a character in an attribute, or nothing when the
+// character stands for itself.
+fn entity(code u64) String {
+    const marks = texts.Fields("38 &amp; 60 &lt; 62 &gt; 34 &#34; 39 &#39; " +
+        "9 &#x9; 10 &#xA; 13 &#xD;")
+    var index = 0
+    while index + 1 < marks.Len() {
+        if marks.At(index) == format.U64(code) {
+            return text.Copy(marks.At(index + 1))
+        }
+        index += 2
+    }
+    const allowed = code >= 32 && code != 65534 && code != 65535
+    if !allowed return texts.FromCode(65533)
+    ""
 }
 
+// Writes a value the way Go's encoding/xml writes an attribute.
 fn escaped(value String) String {
     var out = ""
     const size = text.ByteLen(value)
     var index u64 = 0
     while index < size {
-        const letter = text.Slice(value, index, index + 1) else {
-            return out
+        const rune = texts.RuneAt(value, index)
+        const start = index
+        index += rune.Width
+        const replaced = entity(rune.Code)
+        if replaced == "" {
+            out += texts.Slice(value, start, index)
+            continue
         }
-        out += entity(letter)
-        index += 1
+        out += replaced
     }
     out
 }
