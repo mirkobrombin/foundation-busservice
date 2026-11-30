@@ -19,8 +19,8 @@ fn exampleExports() Exports {
     var table = NoExports()
     table.Add("/a/b", "x.y.Thing", "Find:x List: Rename:ss")
     table.Add("/a/b", "org.freedesktop.DBus.Properties", "Get:ss GetAll:s")
-    table.Add("/a/b", "x.y.Extra", "")
     table.Add("/a/c/d", "org.freedesktop.DBus.Introspectable", "Introspect:")
+    table.Add("/a/b", "x.y.Extra", "")
     table
 }
 

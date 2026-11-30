@@ -126,15 +126,26 @@ struct Exports {
     }
 
     // Describes a path with no object: the step below it toward each
-    // exported object.
+    // exported object, once each and sorted, so the answer is the same
+    // every time.
     fn Children(self, path String) String {
-        var objects = ""
+        var steps = texts.NewList()
         var index = 0
         while index < self.paths.Len() {
-            objects += self.paths.At(index) + "\n"
+            const step = stepBelow(path, self.paths.At(index))
+            index += 1
+            if step != "" && !steps.Contains(step) {
+                steps.Append(text.Copy(step))
+            }
+        }
+        const sorted = steps.Sorted()
+        var out = "<node>\n"
+        index = 0
+        while index < sorted.Len() {
+            out += "\t<node name=\"" + sorted.At(index) + "\"/>\n"
             index += 1
         }
-        ChildNodes(path, objects)
+        out + "</node>"
     }
 
     // Tells what a call comes to. The peer interface answers first, on
