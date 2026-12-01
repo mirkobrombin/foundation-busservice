@@ -139,7 +139,11 @@ struct Values {
 
     // Adds a value of any kind.
     fn Shaped(&self, name String, shape Shape) void {
-        self.add(name, shape.Signature, shape.leaves)
+        if !plainKind(shape.Signature) {
+            self.add(name, shape.Signature, shape.leaves)
+            return
+        }
+        self.add(name, shape.Signature, plainHeld(shape))
     }
 
     // Returns the names of the values that another set lacks or holds
@@ -261,6 +265,29 @@ struct Values {
 }
 
 // Reports whether a kind is one the set writes by itself.
+// Writes the leaves of a value of a plain kind the way the set holds
+// such a value: as written, or for a list of texts each item followed by
+// a line feed.
+fn plainHeld(shape Shape) String {
+    var reader = leafReader {
+        leaves = text.Copy(shape.leaves)
+        position = 0
+        failed = false
+        canonical = false
+    }
+    if shape.Signature != "as" return reader.next()
+    const count = parse.I64(reader.next()) else {
+        return ""
+    }
+    var out = ""
+    var index i64 = 0
+    while index < count {
+        out += reader.next() + "\n"
+        index += 1
+    }
+    out
+}
+
 fn plainKind(kind String) bool {
     const texts = kind == "s" || kind == "o" || kind == "as"
     const numbers = kind == "u" || kind == "t" || kind == "i" || kind == "x"

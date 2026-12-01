@@ -54,21 +54,21 @@ struct Introspection {
     body String
     // Names the element that is open: nothing, `interface`, `method` or
     // `signal`.
-    open String
+    element String
 
     fn closeMember(&self) void {
-        if self.open == "method" || self.open == "signal" {
-            const closing = "</" + self.open + ">"
+        if self.element == "method" || self.element == "signal" {
+            const closing = "</" + self.element + ">"
             self.body += closing
-            self.open = "interface"
+            self.element = "interface"
         }
     }
 
     fn closeInterface(&self) void {
         self.closeMember()
-        if self.open == "interface" {
+        if self.element == "interface" {
             self.body += "</interface>"
-            self.open = ""
+            self.element = ""
         }
     }
 
@@ -76,21 +76,21 @@ struct Introspection {
     fn Interface(&self, name String) void {
         self.closeInterface()
         self.body += "<interface" + named("name", name) + ">"
-        self.open = "interface"
+        self.element = "interface"
     }
 
     // Starts a method of the open interface.
     fn Method(&self, name String) void {
         self.closeMember()
         self.body += "<method" + named("name", name) + ">"
-        self.open = "method"
+        self.element = "method"
     }
 
     // Starts a signal of the open interface.
     fn Signal(&self, name String) void {
         self.closeMember()
         self.body += "<signal" + named("name", name) + ">"
-        self.open = "signal"
+        self.element = "signal"
     }
 
     fn argument(&self, name String, kind String, direction String) void {
@@ -186,10 +186,10 @@ struct Introspection {
     // Returns the finished description.
     fn Text(self) String {
         var tail = ""
-        if self.open == "method" || self.open == "signal" {
-            tail = "</" + self.open + "></interface>"
+        if self.element == "method" || self.element == "signal" {
+            tail = "</" + self.element + "></interface>"
         }
-        if self.open == "interface" {
+        if self.element == "interface" {
             tail = "</interface>"
         }
         "<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS Object " +
@@ -201,7 +201,7 @@ struct Introspection {
 
 // Starts the description of the object at a path.
 fn NewIntrospection(path String) Introspection {
-    Introspection { path = text.Copy(path) body = "" open = "" }
+    Introspection { path = text.Copy(path) body = "" element = "" }
 }
 
 // Describes a path above an object by naming the next step down to it,

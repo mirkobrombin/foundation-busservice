@@ -124,6 +124,27 @@ test "two sets tell which values differ" {
     expect(!reader.More(end))
 }
 
+test "a plain value added from a shape is held as written" {
+    var values = NoValues()
+    var version = NewShape("s")
+    version.Text("0.1.0")
+    values.Shaped("Version", version)
+    var kind = NewShape("i")
+    kind.Number(-3)
+    values.Shaped("Kind", kind)
+    var list = NewShape("as")
+    list.Count(2)
+    list.Text("a")
+    list.Text("b")
+    values.Shaped("Names", list)
+    var same = NoValues()
+    same.Text("Version", "0.1.0")
+    same.Signed("Kind", -3)
+    same.Texts("Names", "a\nb\n")
+    expect(values.Differing(same) == "")
+    expect(same.Differing(values) == "")
+}
+
 test "the value a property is set to is read with its kind" {
     var call = dbus.NewMethodCall(
         "org.example.Service",
