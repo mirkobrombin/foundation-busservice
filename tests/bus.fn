@@ -603,3 +603,29 @@ test "a connection in the queue gets the name when the owner leaves" {
     expect(waiting.NameHasOwner("org.example.Queued"))
     waiting.Close()
 }
+
+test "a descriptor that can take writes wakes the loop when asked to" {
+    if testBus() == "" return
+    var bus = connected()
+    const ends = linux.Pipe() else {
+        panic("cannot create a pipe")
+    }
+    expect(bus.Watch(ends.Writer, 40))
+    expect(!bus.WatchWritable(ends.Writer, 3, true))
+    var quiet = bus.Idle(50)
+    while quiet.Arrived {
+        // The greeting of the bus is not what this test waits for.
+        discard bus.Next()
+        quiet = bus.Idle(50)
+    }
+    expect(quiet.TimedOut)
+    expect(bus.WatchWritable(ends.Writer, 40, true))
+    const ready = bus.Idle(2000)
+    expect(ready.Token == 40 && ready.Writable)
+    expect(bus.WatchWritable(ends.Writer, 40, false))
+    const again = bus.Idle(50)
+    expect(again.TimedOut)
+    bus.Forget(ends.Writer)
+    linux.CloseDescriptor(ends.Writer)
+    linux.CloseDescriptor(ends.Reader)
+}

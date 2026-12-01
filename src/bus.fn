@@ -33,6 +33,9 @@ struct Wake {
     TimedOut bool
     // Tells that the service was asked to end or the bus went away.
     Ended bool
+    // Tells that the descriptor of `Token` can take writes, when it was
+    // watched for that with `Bus.WatchWritable`.
+    Writable bool
 }
 
 // A connection to a message bus that is used from one thread: every call
@@ -317,6 +320,18 @@ struct Bus {
         }
     }
 
+    // Has a descriptor given to `Watch` also wake `Idle` when it can take
+    // writes, or stop doing so, as a socket with output waiting needs.
+    // `token` is the one it is watched with.
+    fn WatchWritable(&self, descriptor i32, token u64, on bool) bool {
+        if token < 16 return false
+        const changed = self.poller.WatchWritable(descriptor, token, on)
+        match changed {
+            Ok: true
+            Err(error): false
+        }
+    }
+
     // Stops watching a descriptor given to `Watch`. Do it before closing
     // the descriptor.
     fn Forget(&self, descriptor i32) void {
@@ -333,6 +348,7 @@ struct Bus {
             Arrived = false
             TimedOut = false
             Ended = false
+            Writable = false
         }
         if self.Pending() {
             wake.Arrived = true
@@ -352,6 +368,7 @@ struct Bus {
         }
         if ready.Token >= 16 {
             wake.Token = ready.Token
+            wake.Writable = ready.Writable
             return wake
         }
         wake.Arrived = true

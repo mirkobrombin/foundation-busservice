@@ -24,7 +24,8 @@ for the wire protocol and on `linux` for the socket.
 - `Bus.SendWith` and `Bus.AnswerWith` send a file descriptor along with a message, and
   `Bus.TakeDescriptor` takes the one that came with a message.
 - `Bus.Subscribe` asks for signals; `Bus.Watch` and `Bus.Idle` let one loop wait for messages,
-  other descriptors and a deadline together.
+  other descriptors and a deadline together, and `Bus.WatchWritable` adds the moment a
+  descriptor with output waiting can take more.
 - `StartService` connects to the system bus, waiting for it early in the boot, and takes the
   service's name.
 - `Object` tells where a call goes (`Route`), describes itself and the paths above it
