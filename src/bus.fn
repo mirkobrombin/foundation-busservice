@@ -573,6 +573,25 @@ fn Connect(path String) Result<own Bus, Error> {
     const descriptor = linux.ConnectLocal(path, 0) else {
         return .Err(.Io)
     }
+    attach(descriptor)
+}
+
+// Connects like `Connect`, saying why it failed the way godbus does: a
+// socket that cannot be reached gives "dial unix PATH: connect: REASON".
+fn Dial(path String) Result<own Bus, String> {
+    const descriptor = linux.ConnectLocal(path, 0) else error {
+        const reason = linux.ErrorText(linux.ErrorNumber(error))
+        return .Err("dial unix " + path + ": connect: " + reason)
+    }
+    const attached = attach(descriptor) else error {
+        return .Err(Describe(error))
+    }
+    .Ok(attached)
+}
+
+// Authenticates on a connected socket and says Hello; the descriptor is
+// closed when that fails.
+fn attach(descriptor i32) Result<own Bus, Error> {
     const greeted = handshake(descriptor) else error {
         linux.CloseDescriptor(descriptor)
         return .Err(error)

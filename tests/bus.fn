@@ -5,6 +5,7 @@ import linux
 import std.bytes
 import std.env
 import std.text
+import texts
 
 // Returns the socket of the bus the tests talk to, or nothing when the
 // tests run without one.
@@ -531,4 +532,74 @@ test "an urgent watch wakes on exceptional conditions only, not on data" {
     linux.CloseDescriptor(ends.Reader)
     linux.CloseDescriptor(ends.Writer)
     bus.Close()
+}
+
+test "a socket nobody listens on is told the way godbus tells it" {
+    const missing = "/nonexistent/bus/socket"
+    const opened = Dial(missing)
+    match opened {
+        Ok(bus): panic("nothing listens there")
+        Err(reason): expect(
+            reason ==
+            "dial unix " + missing +
+            ": connect: no such file or directory"
+        )
+    }
+}
+
+test "names are owned in turn and a taken one is refused" {
+    if testBus() == "" return
+    var bus = connected()
+    var names = texts.NewList()
+    names.Append("org.example.OwnFirst")
+    names.Append("org.example.OwnSecond")
+    const owned = bus.Own(names)
+    match owned {
+        Ok: {}
+        Err(reason): panic(reason)
+    }
+    expect(bus.NameHasOwner("org.example.OwnSecond"))
+    var other = connected()
+    var second = texts.NewList()
+    second.Append("org.example.OwnThird")
+    second.Append("org.example.OwnSecond")
+    const refused = other.Own(second)
+    match refused {
+        Ok: panic("the second name was taken")
+        Err(reason): expect(
+            reason == "org.example.OwnSecond is owned by another process"
+        )
+    }
+    other.Close()
+    bus.Close()
+}
+
+test "a connection in the queue gets the name when the owner leaves" {
+    if testBus() == "" return
+    var owner = connected()
+    const first = owner.RequestName("org.example.Queued", 0)
+    match first {
+        Ok(reply): match reply {
+            PrimaryOwner: {}
+            _: panic("the name was not free")
+        }
+        Err(error): panic("cannot ask for the name")
+    }
+    var waiting = connected()
+    const asked = waiting.RequestName("org.example.Queued", 0)
+    match asked {
+        Ok(reply): match reply {
+            InQueue: {}
+            _: panic("the name was owned")
+        }
+        Err(error): panic("cannot ask for the name")
+    }
+    owner.Close()
+    const acquired = waiting.acquire("org.example.Queued")
+    match acquired {
+        Ok: {}
+        Err(reason): panic(reason)
+    }
+    expect(waiting.NameHasOwner("org.example.Queued"))
+    waiting.Close()
 }

@@ -8,6 +8,9 @@ for the wire protocol and on `linux` for the socket.
   returns nothing when the service is asked to end.
 - `RequestName`, `ConnectionUser`, `NameHasOwner` and `Activatable` cover the bus calls a service
   makes.
+- `Dial` connects like `Connect` and reports an unreachable socket the way godbus does.
+  `Bus.Own` takes several names: it waits in the bus queue while another connection owns the
+  first one and fails when any other is taken. `ReleaseName` gives a name back.
 - `Introspection` writes the description of an object, `ParentNode` the one of a path above
   it, and `ChildNodes` the one of a path above several objects.
 - `Values` holds properties; `ValueReply`, `ValuesReply` and `ChangedSignal` send them.

@@ -1,6 +1,7 @@
 package busservice
 
 import dbus
+import texts
 
 fn busCall(member String) own dbus.Message {
     dbus.NewMethodCall(
@@ -157,5 +158,85 @@ methods Bus {
                 false
             }
         }
+    }
+}
+
+methods Bus {
+    // Takes well-known names the way a godbus service does with
+    // busname.Own: while another connection owns the first one, waits in
+    // the queue of the bus until it is released; the others must be free.
+    // Messages that arrive meanwhile stay for `Next` and `Await`.
+    fn Own(&self, names texts.List) Result<void, String> {
+        if names.Len() == 0 return .Ok
+        const first = names.At(0)
+        const asked = self.RequestName(first, 0) else error {
+            return .Err(Describe(error))
+        }
+        const queued = match asked {
+            PrimaryOwner: false
+            AlreadyOwner: false
+            InQueue: true
+            Exists: {
+                return .Err(first + " is owned by another process")
+            }
+        }
+        if queued {
+            const waited = self.acquire(first)
+            match waited {
+                Ok: {}
+                Err(reason): {
+                    // The name is given back so the queue does not keep a
+                    // connection that stopped waiting; a closed one has
+                    // already left it.
+                    discard self.ReleaseName(first)
+                    return .Err(reason)
+                }
+            }
+        }
+        var index = 1
+        while index < names.Len() {
+            const name = names.At(index)
+            index += 1
+            const taken = self.RequestName(name, dbus.DoNotQueue()) else error {
+                return .Err(Describe(error))
+            }
+            const free = match taken {
+                PrimaryOwner: true
+                AlreadyOwner: true
+                _: false
+            }
+            if !free return .Err(name + " is owned by another process")
+        }
+        .Ok
+    }
+
+    // Gives up a well-known name, or the place in its queue.
+    fn ReleaseName(&self, name String) Result<void, Error> {
+        const call = textCall("ReleaseName", name)
+        const made = match call {
+            None: {
+                return .Err(.Invalid)
+            }
+            Some(found): found
+        }
+        const reply = self.Call($made) else error {
+            return .Err(error)
+        }
+        if !reply.IsReturn() return .Err(.Rejected)
+        .Ok
+    }
+
+    fn acquire(&self, name String) Result<void, String> {
+        while true {
+            const arrived = self.read() else {
+                return .Err("the bus connection closed")
+            }
+            const signalled = arrived.IsSignal() &&
+                arrived.Interface == "org.freedesktop.DBus" &&
+                arrived.Member == "NameAcquired" && arrived.Signature == "s"
+            if signalled && firstText(arrived) == name return .Ok
+            self.waiting.Enqueue($arrived)
+        }
+        .Err("the bus connection closed")
     }
 }
