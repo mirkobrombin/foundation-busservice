@@ -1,0 +1,56 @@
+package busservice
+
+import dbus
+import std.text
+
+fn propertyCall(
+    member String,
+    interface String,
+    name String
+) own dbus.Message {
+    const properties = "org.freedesktop.DBus.Properties"
+    var call = dbus.NewMethodCall("x.y", "/a", properties, member)
+    const created = dbus.NewEncoder()
+    match created {
+        None: call
+        Some(encoder): {
+            var body = encoder
+            body.String(interface)
+            var signature = "s"
+            if member != "GetAll" {
+                body.String(name)
+                signature = "ss"
+            }
+            if member == "Set" {
+                body.Variant("b")
+                body.Bool(true)
+                signature = "ssv"
+            }
+            // A call that cannot be built is refused below as invalid.
+            discard call.SetArguments(signature, $body)
+            call
+        }
+    }
+}
+
+fn propertyAnswer(member String, interface String, name String) String {
+    var values = NoValues()
+    values.Text("Badge", "")
+    values.Flag("BadgeAllowed", true)
+    const call = propertyCall(member, interface, name)
+    const reply = ReadOnlyProperties(call, "x.y.Key", values)
+    if reply.IsReturn() return text.Copy(reply.Signature)
+    text.Copy(reply.ErrorName) + "|" + text.Copy(reply.Signature)
+}
+
+test "read-only properties answer as godbus's prop package does" {
+    const prefix = "org.freedesktop.DBus.Properties.Error."
+    const noProperty = prefix + "PropertyNotFound|"
+    expect(propertyAnswer("Get", "x.y.Key", "Badge") == "v")
+    expect(propertyAnswer("GetAll", "x.y.Key", "") == "a{sv}")
+    const other = propertyAnswer("GetAll", "x.y.Other", "")
+    expect(other == prefix + "InterfaceNotFound|")
+    expect(propertyAnswer("Get", "x.y.Key", "Nope") == noProperty)
+    expect(propertyAnswer("Set", "x.y.Key", "Nope") == noProperty)
+    expect(propertyAnswer("Set", "x.y.Key", "Badge") == prefix + "ReadOnly|")
+}

@@ -14,6 +14,8 @@ for the wire protocol and on `linux` for the socket.
 - `Introspection` writes the description of an object, `ParentNode` the one of a path above
   it, and `ChildNodes` the one of a path above several objects.
 - `Values` holds properties; `ValueReply`, `ValuesReply` and `ChangedSignal` send them.
+  `ReadOnlyProperties` answers `Get`, `GetAll` and `Set` for them as godbus's `prop` package
+  does, with `PropertyError` for its bare errors.
 - `Shape` builds a value of any D-Bus type from its signature, for a property (`Values.Shaped`),
   a reply (`ShapedReply`) or a signal (`ShapedSignal`). `DecodeShape` reads one out of a
   message, `ParseVariantText` out of GVariant text the way godbus `ParseVariant` reads it

@@ -1,0 +1,37 @@
+package busservice
+
+import dbus
+import std.bytes
+
+// Creates an error of the Properties interface as godbus's prop package
+// sends it: a name and no text.
+fn PropertyError(call dbus.Message, kind String) own dbus.Message {
+    const name = "org.freedesktop.DBus.Properties.Error." + kind
+    var failure = dbus.NewFailure(call, name, "")
+    failure.Signature = ""
+    failure.Body = bytes.FromText("")
+    failure
+}
+
+// Answers a Get, GetAll or Set call for properties that can only be read,
+// the way godbus's prop package answers it: the interface is checked
+// first, then the property, then whether it may be written.
+fn ReadOnlyProperties(
+    call dbus.Message,
+    interface String,
+    values Values
+) own dbus.Message {
+    const request = ReadPropertyRequest(call)
+    if !request.Valid return InvalidArguments(call)
+    if request.Interface != interface {
+        return PropertyError(call, "InterfaceNotFound")
+    }
+    if call.Member == "GetAll" return ValuesReply(call, values)
+    if !values.Has(request.Name) return PropertyError(call, "PropertyNotFound")
+    if call.Member == "Set" return PropertyError(call, "ReadOnly")
+    const found = ValueReply(call, values, request.Name)
+    match found {
+        Some(reply): reply
+        None: PropertyError(call, "PropertyNotFound")
+    }
+}
