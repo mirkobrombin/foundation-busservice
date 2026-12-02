@@ -36,7 +36,7 @@ fn entryIndex(list String, wanted String) i32 {
     var position = 0
     var searching = true
     while searching {
-        const start = offsetOf(list, position)
+        const start = entryStart(list, position)
         if start < 0 return -1
         if entryAt(list, position) == wanted return position
         position += 1
@@ -45,7 +45,7 @@ fn entryIndex(list String, wanted String) i32 {
 }
 
 // Returns where the entry at a position starts, or -1 past the last.
-fn offsetOf(list String, position i32) i64 {
+fn entryStart(list String, position i32) i64 {
     const size = text.ByteLen(list)
     var index u64 = 0
     var seen = 0
@@ -84,7 +84,7 @@ struct Values {
     // Counts the values.
     fn Len(self) i32 {
         var count = 0
-        while offsetOf(self.names, count) >= 0 {
+        while entryStart(self.names, count) >= 0 {
             count += 1
         }
         count
