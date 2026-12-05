@@ -1,10 +1,10 @@
 format foundation.package/v1
 name busservice
-version 0.1.18
+version 0.1.19
 language 1
 fcs strict
 source src
 test_source tests
 dependency dbus ^0.1.2 registry foundation
-dependency linux ^0.1.35 registry foundation
+dependency linux ^0.2.3 registry foundation
 dependency texts ^0.1.5 registry foundation
