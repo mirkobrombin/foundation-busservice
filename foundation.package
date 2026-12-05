@@ -5,6 +5,7 @@ language 1
 fcs strict
 source src
 test_source tests
+target linux
 dependency dbus ^0.1.2 registry foundation
 dependency linux ^0.2.3 registry foundation
 dependency texts ^0.1.5 registry foundation
